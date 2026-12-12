@@ -81,6 +81,18 @@ Follow these quick steps to activate Google's Gemini-powered **Rambler** natural
 
 On Gboard 18.6.10 or 18.8.3, start Rambler in an editable draft with existing text to see **Use your voice to make any edits**. This works with short drafts and remains available in later sessions. Tap **edits** to see example commands.
 
+### Dictation profiles
+
+Open **Advanced settings → Rambler & Voice → Dictation profiles**. Edit the original Deepgram profile or add a named profile. Select a language and a mode or model, enter an API key, then save and grant microphone permission. Keys are encrypted with Android Keystore. Copying a key into a second profile creates an independent copy. Removing one copy leaves the other in place.
+
+- **Google Gemini** uses a [Gemini API key](https://aistudio.google.com/apikey). Choose [Gemini Transcribe 1](https://ai.google.dev/gemini-api/docs/transcribe) for recorded speech or [Gemini Transcribe Live 1](https://ai.google.dev/gemini-api/docs/live-api/live-transcribe) for live text. [Gemini 3.5 Transcribe and 3.5 Transcribe Live](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-transcribe) are also available. Live models automatically stream. If a stream fails, confirming retries with the recorded model in the same family.
+- Gemini language hints include Bengali (India) and Bengali (Bangladesh). Use Automatic for mixed languages. Verbatim is the default. Smart mode formats speech and follows spoken edits within the current recording. Optional vocabulary hints are sent with requests, up to 1,000 comma-separated terms.
+- **Deepgram** supports Nova-3 and Nova-2. Choose Nova-3 for Bengali.
+- **Google Cloud Speech-to-Text** requires a Google Cloud project with the Speech-to-Text API enabled and billing configured. Bengali is available for India and Bangladesh.
+- **Set default** chooses the profile for future recordings. The microphone normally opens Rambler on tap and the profile on hold. Reverse those actions with the gesture setting.
+- Tap the profile name in the recording bar to change the current recording’s destination. The checkmark finishes transcription and inserts the result. Tap × to discard. Recordings time out after 60 seconds. Changing editors prevents insertion into the new field.
+- Each profile supports **Normal** (upload on completion) or **Live** (stream audio as you speak). Live uses the Gemini Live API, Google Cloud StreamingRecognize, or Deepgram’s streaming Listen endpoint. The keyboard shows interim text and inserts the final transcript on confirmation. If the stream fails, confirmation retries with the full recording. Switching to a live profile sends the recording so far to the new service. Cancelling cannot retract audio already sent. Provider charges may apply to all requests.
+
 ---
 
 ## Where to Find & Use AI Writing Tools

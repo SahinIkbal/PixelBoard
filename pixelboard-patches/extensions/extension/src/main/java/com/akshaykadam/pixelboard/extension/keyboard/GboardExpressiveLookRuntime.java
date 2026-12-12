@@ -918,6 +918,10 @@ public final class GboardExpressiveLookRuntime {
         }
     }
 
+    public static View findMicrophone(View root) {
+        return findShownViewByIdName(root, MIC_KEY_ID);
+    }
+
     private static View findShownViewByIdName(View view, String idName) {
         if (view.getVisibility() != View.VISIBLE) {
             return null;

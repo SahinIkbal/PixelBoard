@@ -33,6 +33,7 @@ import com.akshaykadam.pixelboard.patches.gboard.features.rambler.gboardRamblerD
 import com.akshaykadam.pixelboard.patches.gboard.features.rambler.gboardRamblerLocaleScriptFixPatch
 import com.akshaykadam.pixelboard.patches.gboard.features.rambler.gboardRamblerMinimizeKeyPatch
 import com.akshaykadam.pixelboard.patches.gboard.features.keyboard.gboardExpressiveLookPatch
+import com.akshaykadam.pixelboard.patches.gboard.features.keyboard.gboardDeepgramPatch
 import com.akshaykadam.pixelboard.patches.gboard.features.keyboard.gboardKeyboardSymbolKeyLabelPatch
 import com.akshaykadam.pixelboard.patches.gboard.features.keyboard.gboardKeyboardHapticPatch
 import com.akshaykadam.pixelboard.patches.gboard.features.keyboard.gboardKeyboardSelectionCapsPatch
@@ -71,6 +72,7 @@ internal val gboardPatchesSettingsPatch = resourcePatch(
         gboardKeyboardSelectionCapsPatch,
         gboardKeyboardPopupGuardPatch,
         gboardExpressiveLookPatch,
+        gboardDeepgramPatch,
         gboardLauncherIconVisibilityPatch,
         gboardLanguageCycleDedupePatch,
         gboardPhenotypeBaselinePatch,
@@ -211,6 +213,16 @@ internal fun applyGboardPatchesSettings(
 
     activity.setAndroidAttribute("name", GBOARD_PATCHES_SETTINGS_ACTIVITY_CLASS)
     activity.setAndroidAttribute("exported", "false")
+    activity.setAndroidAttribute("theme", "@android:style/Theme.DeviceDefault.NoActionBar")
+    val deepgramClass = "com.akshaykadam.pixelboard.extension.rambler.DeepgramSettingsActivity"
+    val deepgramActivity = application.childElements("activity").firstOrNull {
+        it.androidAttribute("name") == deepgramClass
+    } ?: manifestDocument.createElement("activity").also(application::appendChild)
+    deepgramActivity.setAndroidAttribute("name", deepgramClass)
+    deepgramActivity.setAndroidAttribute("theme", "@android:style/Theme.Material.NoActionBar")
+    deepgramActivity.setAndroidAttribute("exported", "false")
+    ensureManifestUsesPermission(manifestDocument, manifest, "android.permission.RECORD_AUDIO")
+
     val settingsActivity = application.childElements("activity").firstOrNull {
         it.getAttributeNS(ANDROID_NS, "name") == GBOARD_SETTINGS_ACTIVITY_CLASS ||
             it.getAttribute("android:name") == GBOARD_SETTINGS_ACTIVITY_CLASS
@@ -218,9 +230,6 @@ internal fun applyGboardPatchesSettings(
     val settingsTheme = settingsActivity?.let {
         it.getAttributeNS(ANDROID_NS, "theme").takeIf { t -> t.isNotBlank() }
             ?: it.getAttribute("android:theme").takeIf { t -> t.isNotBlank() }
-    }
-    if (!settingsTheme.isNullOrBlank()) {
-        activity.setAndroidAttribute("theme", settingsTheme)
     }
 
     val customThemesActivity = application.childElements("activity").firstOrNull {
@@ -740,6 +749,8 @@ private const val UPDATES_SETTINGS_ENTRY_TITLE = "@string/pixelboard_patches_upd
 private const val SHARE_SETTINGS_ENTRY_KEY = "pixelboard_share_entry"
 private const val SHARE_SETTINGS_ENTRY_TITLE = "@string/pixelboard_patches_share_title"
 private val HIDDEN_SETTINGS_KEYS = setOf(
+    // Remove the old shortcut when updating a settings document that already had it.
+    "pixelboard_deepgram_settings",
     "settings_header_rate_us",
     "settings_header_help_and_feedback",
     "settings_header_privacy",

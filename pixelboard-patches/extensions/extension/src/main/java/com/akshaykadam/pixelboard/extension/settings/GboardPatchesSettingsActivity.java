@@ -18,7 +18,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -82,6 +81,7 @@ import android.widget.TextView;
 import android.widget.VideoView;
 import com.akshaykadam.pixelboard.extension.advancedvoice.GboardAdvancedVoiceSettings;
 import com.akshaykadam.pixelboard.extension.rambler.GboardRamblerSettings;
+import com.akshaykadam.pixelboard.extension.rambler.DeepgramSettingsActivity;
 import com.akshaykadam.pixelboard.extension.writingtools.GboardAiWritingToolsSettings;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -233,28 +233,12 @@ public final class GboardPatchesSettingsActivity extends Activity
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        boolean useLegacyThemeResources = !"18.8.3.1022711984-release-arm64-v8a"
-                .equals(targetPackageVersionName(getPackageName()));
-        setTheme(resolveActivityTheme(useLegacyThemeResources));
-        try {
-            int dynamicAttr = getResources().getIdentifier("dynamicColorThemeOverlay", "attr", getPackageName());
-            if (dynamicAttr != 0) {
-                TypedValue tv = new TypedValue();
-                if (getTheme().resolveAttribute(dynamicAttr, tv, true) && tv.data != 0) {
-                    getTheme().applyStyle(tv.data, true);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        if (useLegacyThemeResources) {
-            try {
-                int settingsOverlay = getResources().getIdentifier("style_0x7f1504f7", "style", getPackageName());
-                if (settingsOverlay != 0) {
-                    getTheme().applyStyle(settingsOverlay, true);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        // The injected activity owns its window. Gboard style IDs can refer to widgets
+        // on a different base version, so never use those IDs as activity themes.
+        boolean nightMode = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        setTheme(nightMode ? android.R.style.Theme_DeviceDefault_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(savedInstanceState);
         try {
             scheduleRestartCrashRecoveryGuardRestore();
@@ -1622,50 +1606,6 @@ public final class GboardPatchesSettingsActivity extends Activity
             window.setStatusBarColor(palette.windowBackground);
             window.setNavigationBarColor(palette.windowBackground);
         }
-    }
-
-    private int resolveActivityTheme(boolean useLegacyThemeResources) {
-        if (useLegacyThemeResources) {
-            try {
-                int expressiveTheme = getResources().getIdentifier(
-                        Build.VERSION.SDK_INT >= 36 ? "style_0x7f150337" : "style_0x7f150336",
-                        "style", getPackageName());
-                if (expressiveTheme == 0) {
-                    expressiveTheme = getResources().getIdentifier("style_0x7f150336", "style", getPackageName());
-                }
-                if (expressiveTheme == 0) {
-                    expressiveTheme = getResources().getIdentifier("style_0x7f150337", "style", getPackageName());
-                }
-                if (expressiveTheme != 0) {
-                    return expressiveTheme;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        try {
-            ActivityInfo info = getPackageManager().getActivityInfo(
-                    new ComponentName(this, "com.google.android.apps.inputmethod.latin.preference.SettingsActivity"),
-                    0);
-            if (info.theme != 0) {
-                return info.theme;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            ActivityInfo myInfo = getPackageManager().getActivityInfo(getComponentName(), 0);
-            if (myInfo.theme != 0) {
-                return myInfo.theme;
-            }
-        } catch (Throwable ignored) {
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            return android.R.style.Theme_DeviceDefault_DayNight;
-        }
-        boolean nightMode = (getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        return nightMode
-                ? android.R.style.Theme_DeviceDefault_NoActionBar
-                : android.R.style.Theme_DeviceDefault_Light_NoActionBar;
     }
 
     private View buildContentView() {
@@ -3207,6 +3147,10 @@ public final class GboardPatchesSettingsActivity extends Activity
                     GboardRamblerSettings.writeRamblerEnabled(context, value);
                     renderCurrentScreenSafely();
                 }));
+
+        ramblerRows.add(new GboardPatchesSettingsContract.ActionRow(
+                "Dictation profiles", "Gemini · Deepgram · Google Cloud · Mic gestures",
+                true, () -> startActivity(new Intent(this, DeepgramSettingsActivity.class))));
 
         List<GboardPatchesSettingsContract.Row> uiRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();

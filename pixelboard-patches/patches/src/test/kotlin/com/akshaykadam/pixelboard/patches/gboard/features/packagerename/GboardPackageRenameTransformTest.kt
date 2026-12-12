@@ -713,13 +713,22 @@ class GboardPackageRenameTransformTest {
             matchingIntents.forEach { intent ->
                 assertEquals(FINAL_PACKAGE, androidAttribute(intent, "targetPackage"))
             }
+            assertTrue(elements(document, "intent").none {
+                androidAttribute(it, "targetClass") == DEEPGRAM_ACTIVITY_CLASS
+            })
             val xml = serialize(document)
             assertFalse(xml.contains("targetPackage=\"$SOURCE_PACKAGE\""))
             assertFalse(xml.contains(DOUBLE_PREFIX))
         }
 
         val components = componentNames(manifest)
-        assertEquals(32, components.getValue("activity").size)
+        assertEquals(33, components.getValue("activity").size)
+        assertTrue(components.getValue("activity").contains(DEEPGRAM_ACTIVITY_CLASS))
+        val settingsActivity = elements(manifest, "activity").single {
+            androidAttribute(it, "name") == SETTINGS_ACTIVITY_CLASS
+        }
+        assertEquals("@android:style/Theme.DeviceDefault.NoActionBar",
+            androidAttribute(settingsActivity, "theme"))
         assertEquals(22, components.getValue("service").size)
         assertEquals(12, components.getValue("receiver").size)
         assertEquals(9, components.getValue("provider").size)
@@ -849,6 +858,8 @@ class GboardPackageRenameTransformTest {
         const val SOURCE_PACKAGE = "com.google.android.inputmethod.latin"
         const val FINAL_PACKAGE = "com.akshaykadam.pixelboard"
         const val DOUBLE_PREFIX = "com.akshaykadam.com.akshaykadam.pixelboard"
+        const val DEEPGRAM_ACTIVITY_CLASS =
+            "com.akshaykadam.pixelboard.extension.rambler.DeepgramSettingsActivity"
         const val SETTINGS_ACTIVITY_CLASS =
             "com.akshaykadam.pixelboard.extension.settings.GboardPatchesSettingsActivity"
         const val SETTINGS_PROVIDER_CLASS =
