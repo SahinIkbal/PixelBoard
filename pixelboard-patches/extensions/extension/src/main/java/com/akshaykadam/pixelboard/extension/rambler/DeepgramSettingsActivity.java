@@ -13,7 +13,14 @@ public final class DeepgramSettingsActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedState) {
+        DeepgramTheme theme = new DeepgramTheme(this);
+        boolean dark = com.akshaykadam.pixelboard.extension.keyboard.KeyboardThemeColors.isDark(theme.bg);
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(savedState);
+        getWindow().setStatusBarColor(theme.bg);
+        getWindow().setNavigationBarColor(theme.bg);
+        if (!dark) getWindow().getDecorView().setSystemUiVisibility(
+                android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         DeepgramSettings.show(this, this::requestMic, () -> {
             if (!requesting) finish();
         });

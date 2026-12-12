@@ -2,7 +2,6 @@ package com.akshaykadam.pixelboard.extension.rambler;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import okio.Buffer;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -32,32 +31,17 @@ public class DeepgramStreamTest {
         assertNull(stream.finish());
     }
 
-    private byte[] result(String text, boolean done) throws Exception {
-        byte[] alternative = DeepgramGrpc.encode(out -> out.writeString(1, text));
-        return DeepgramGrpc.encode(out -> {
-            out.writeByteArray(1, alternative);
-            out.writeBool(2, done);
-        });
+    @Test public void silentWindowsCloseWithoutWaitingOrRetrying() throws Exception {
+        DeepgramProfile profile = DeepgramProfile.active(RuntimeEnvironment.getApplication());
+        DeepgramStream stream = new DeepgramStream(profile, text -> fail());
+        assertEquals("", stream.finishWindow(new byte[32000]));
     }
 
-    @Test public void googleReadsFinalAndPendingResultsFromSameFrame() throws Exception {
-        Buffer source = new Buffer();
-        byte[] first = result("বাংলা", true);
-        byte[] second = result("কথা", false);
-        DeepgramGrpc.frame(source, DeepgramGrpc.encode(out -> {
-            out.writeByteArray(2, first);
-            out.writeByteArray(2, second);
-        }));
-        ArrayList<String> items = new ArrayList<>();
-        DeepgramGrpc.read(source, (text, done) -> items.add(text.trim() + done));
-        assertEquals(Arrays.asList("বাংলাtrue", "কথাfalse"), items);
-        assertTrue(new Buffer().write(DeepgramGrpc.config("bn-IN")).readUtf8().contains("bn-IN"));
-    }
-
-    @Test(expected = java.io.IOException.class)
-    public void rejectsGoogleServiceErrors() throws Exception {
-        Buffer source = new Buffer();
-        DeepgramGrpc.frame(source, DeepgramGrpc.encode(out -> out.writeByteArray(1, new byte[0])));
-        DeepgramGrpc.read(source, (text, done) -> fail());
+    @Test public void isolatedClickDoesNotCountAsSpeech() {
+        byte[] samples = new byte[3200];
+        samples[1] = 90;
+        assertFalse(DeepgramAudio.hasVoiceEnergy(samples));
+        Arrays.fill(samples, (byte) 5);
+        assertTrue(DeepgramAudio.hasVoiceEnergy(samples));
     }
 }

@@ -10,6 +10,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import javax.net.ssl.HttpsURLConnection;
@@ -19,7 +22,27 @@ class DeepgramAudio {
     private static final int RATE = 16000;
     private static final int LIMIT = RATE * 2 * 60;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final CountDownLatch decision = new CountDownLatch(1);
     private volatile boolean finished;
+    private final ArrayList<Segment> segments = new ArrayList<>();
+    private final StringBuilder prefix = new StringBuilder();
+    private volatile int generation;
+    private String partial = "";
+
+    // Finish each window independently so the microphone never has to wait for a server.
+    private static final class Segment {
+        final DeepgramProfile target;
+        volatile DeepgramStream live;
+        final CompletableFuture<String> result = new CompletableFuture<>();
+        byte[] retry;
+        String lastPreview = ""; // Accessed on the main thread only.
+
+        Segment(DeepgramProfile target, DeepgramStream live, byte[] bytes) {
+            this.target = target;
+            this.live = live;
+            retry = bytes;
+        }
+    }
     private volatile boolean cancelled;
 
     private volatile DeepgramProfile profile;
@@ -37,10 +60,18 @@ class DeepgramAudio {
 
     void finishRecording() {
         finished = true;
+        decision.countDown();
     }
 
     void cancel() {
         cancelled = true;
+        decision.countDown();
+        synchronized (segments) {
+            for (Segment part : segments) {
+                DeepgramStream pending = part.live;
+                if (pending != null) pending.cancel();
+            }
+        }
         DeepgramStream live = stream;
         if (live != null) live.cancel();
     }
@@ -51,43 +82,33 @@ class DeepgramAudio {
             try {
                 byte[] pcm = record(context);
                 if (cancelled) return;
-                if (!finished || pcm.length >= LIMIT) {
-                    result(listener, null, "60 second limit reached. Recording discarded.");
-                    return;
+                if (!finished) {
+                    postPreview(profile, "60 seconds recorded · Tap ✓ to transcribe or × to discard");
+                    decision.await();
+                    if (cancelled) return;
                 }
-                if (pcm.length < RATE / 4) {
+                if (pcm.length < RATE / 4 && segments.isEmpty()) {
                     result(listener, null, "Recording was too short");
                     return;
                 }
                 DeepgramProfile selected = profile;
                 DeepgramStream live = stream;
-                if (live != null && live.profile == selected && DeepgramSettings.enabled(context)) {
-                    String transcript = live.finish();
+                String last = null;
+                if (live != null && live.profile == selected) last = live.finishWindow(pcm);
+                StringBuilder full = new StringBuilder();
+                for (Segment part : segments) {
                     if (cancelled) return;
-                    if (transcript != null) {
-                        result(listener, transcript, transcript.isEmpty() ? "No speech detected" : null);
-                        return;
-                    }
+                    String text = part.result.get();
+                    if (text == null) text = recognize(context, part.target, part.retry);
+                    append(full, text);
                 }
-                String token;
-                try {
-                    token = DeepgramSettings.token(selected);
-                } catch (Exception e) {
-                    result(listener, null, "Re-enter the key in Dictation profiles");
-                    return;
-                }
-                if (!DeepgramSettings.enabled(context)) {
-                    result(listener, null, "Dictation profiles are disabled");
-                } else if (!cancelled) {
-                    if (selected.gemini() || selected.google()) {
-                        String text = selected.gemini() ? DeepgramGemini.recognize(selected, token, pcm)
-                                : DeepgramGoogle.recognize(token, selected.language, pcm);
-                        result(listener, text, text.isEmpty() ? "No speech detected" : null);
-                    } else {
-                        transcribe(token, selected.model, selected.language, pcm, listener);
-                    }
-                }
-            } catch (DeepgramGoogle.ServiceError | DeepgramGemini.ServiceError e) {
+                if (cancelled) return;
+                if (last == null && pcm.length >= RATE / 4) last = recognize(context, selected, pcm);
+                append(full, last);
+                result(listener, full.toString(), full.length() == 0 ? "No speech detected" : null);
+            } catch (DictationError e) {
+                result(listener, null, e.getMessage());
+            } catch (DeepgramGemini.ServiceError e) {
                 result(listener, null, e.getMessage());
             } catch (Exception e) {
                 result(listener, null, finished ? "Transcription failed. Check your connection."
@@ -98,6 +119,91 @@ class DeepgramAudio {
         }, "PixelBoard-Deepgram").start();
     }
 
+    private static final class DictationError extends Exception {
+        DictationError(String message) { super(message); }
+    }
+
+    private String recognize(Context context, DeepgramProfile target, byte[] bytes) throws Exception {
+        if (!DeepgramSettings.enabled(context)) throw new DictationError("Dictation profiles are disabled");
+        String key;
+        try { key = DeepgramSettings.token(target); }
+        catch (Exception e) { throw new DictationError("Re-enter the key in Dictation profiles"); }
+        if (cancelled) return "";
+        if (target.gemini()) return DeepgramGemini.recognize(target, key, bytes);
+        return transcribe(key, target.model, target.language, bytes);
+    }
+
+    static void append(StringBuilder text, String part) {
+        if (part == null || part.trim().isEmpty()) return;
+        if (text.length() > 0) text.append(' ');
+        text.append(part.trim());
+    }
+
+    // Two 20 ms frames above a conservative noise floor. A provider transcript always wins.
+    static boolean hasVoiceEnergy(byte[] pcm) {
+        int voiced = 0;
+        for (int start = 0; start + 640 <= pcm.length; start += 640) {
+            long energy = 0;
+            for (int i = start; i < start + 640; i += 2) {
+                int sample = (pcm[i + 1] << 8) | (pcm[i] & 255);
+                energy += sample * sample;
+            }
+            if (energy > 320L * 75 * 75 && ++voiced >= 2) return true;
+        }
+        return false;
+    }
+
+    static boolean rotate(int bytes, int quietBytes) {
+        return bytes >= RATE * 2 * 55 || (bytes >= RATE * 2 * 35 && quietBytes >= RATE);
+    }
+
+    private void rotateStream(byte[] bytes) {
+        DeepgramStream previous = stream;
+        Segment segment = new Segment(previous.profile, previous, bytes);
+        synchronized (segments) {
+            if (cancelled) return;
+            segments.add(segment);
+        }
+        stream = null;
+        generation++;
+        main.post(() -> {
+            segment.lastPreview = partial;
+            append(prefix, segment.lastPreview);
+            partial = "";
+        });
+        new Thread(() -> {
+            String text = null;
+            try {
+                if (!cancelled) text = previous.finishWindow(bytes);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                previous.cancel();
+                segment.live = null;
+            }
+            if (text != null) segment.retry = null;
+            segment.result.complete(text);
+            main.post(() -> {
+                if (cancelled || finished) return;
+                prefix.setLength(0);
+                synchronized (segments) {
+                    for (Segment part : segments) {
+                        // Keep the last hypothesis visible for pending and failed windows.
+                        String value = part.result.getNow(null);
+                        append(prefix, value == null ? part.lastPreview : value);
+                    }
+                }
+                display();
+            });
+        }, "NovaBoard-Finalize").start();
+    }
+
+    private void display() {
+        StringBuilder text = new StringBuilder(prefix);
+        append(text, partial);
+        if (preview != null && text.length() > 0) preview.accept(text.toString());
+    }
+
     private void result(Listener listener, String text, String error) {
         main.post(() -> {
             if (!cancelled) listener.complete(text, error);
@@ -105,8 +211,15 @@ class DeepgramAudio {
     }
 
     private void postPreview(DeepgramProfile target, String text) {
+        postPreview(target, text, generation);
+    }
+
+    private void postPreview(DeepgramProfile target, String text, int id) {
         main.post(() -> {
-            if (!cancelled && !finished && profile == target && preview != null) preview.accept(text);
+            if (!cancelled && !finished && profile == target && generation == id) {
+                partial = text;
+                display();
+            }
         });
     }
 
@@ -125,6 +238,8 @@ class DeepgramAudio {
             }
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             byte[] buffer = new byte[1600];
+            int quiet = 0;
+            boolean retried = false;
             DeepgramProfile previous = null;
             while (!finished && !cancelled && data.size() < LIMIT) {
                 int count = mic.read(buffer, 0, buffer.length);
@@ -135,14 +250,23 @@ class DeepgramAudio {
                     peak = Math.max(peak, Math.abs((buffer[i] << 8) | (buffer[i - 1] & 255)));
                 }
                 level = Math.min(1f, (float) Math.sqrt(peak / 16000f));
+                boolean resumed = quiet >= RATE * 2 && peak >= 400;
+                quiet = peak < 400 ? quiet + count : 0;
                 DeepgramProfile target = profile;
                 if (cancelled) break;
+                // Reopen a dropped Live socket on speech after silence. Replay only this window.
+                if (previous != target) retried = false;
+                if (!retried && resumed && stream != null && stream.disconnected()) {
+                    retried = true;
+                    previous = null;
+                }
                 if (previous != target) {
                     previous = target;
                     if (stream != null) stream.cancel();
                     stream = null;
                     if (target.live && DeepgramSettings.enabled(context)) {
-                        stream = new DeepgramStream(target, text -> postPreview(target, text));
+                        int id = ++generation;
+                        stream = new DeepgramStream(target, text -> postPreview(target, text, id));
                         if (cancelled) break;
                         stream.start();
                         // When switching mid-recording include earlier speech in the new transcript.
@@ -153,6 +277,12 @@ class DeepgramAudio {
                     }
                 } else if (stream != null) {
                     stream.send(java.util.Arrays.copyOf(buffer, count));
+                }
+                if (stream != null && !finished && rotate(data.size(), quiet)) {
+                    rotateStream(data.toByteArray());
+                    previous = null;
+                    data.reset();
+                    quiet = 0;
                 }
             }
             return data.toByteArray();
@@ -180,7 +310,7 @@ class DeepgramAudio {
                 + "&language=" + DeepgramLanguages.supportedOrMultilingual(model, language));
     }
 
-    private void transcribe(String token, String model, String language, byte[] pcm, Listener listener)
+    private String transcribe(String token, String model, String language, byte[] pcm)
             throws Exception {
         HttpsURLConnection request = (HttpsURLConnection) listenUrl(model, language).openConnection();
         try {
@@ -192,22 +322,20 @@ class DeepgramAudio {
             request.setRequestProperty("Authorization", "Token " + token);
             request.setRequestProperty("Content-Type", "audio/wav");
             request.setFixedLengthStreamingMode(pcm.length + 44);
-            if (cancelled) return;
+            if (cancelled) return "";
             try (OutputStream out = request.getOutputStream()) {
                 if (!cancelled) out.write(wav(pcm));
             }
             int status = request.getResponseCode();
             if (status != 200) {
-                result(listener, null, status == 401 || status == 403 ? "Check your Deepgram API key"
+                throw new DictationError(status == 401 || status == 403 ? "Check your Deepgram API key"
                         : "Deepgram returned HTTP " + status);
-                return;
             }
             try (InputStream in = request.getInputStream()) {
                 ByteArrayOutputStream data = new ByteArrayOutputStream();
                 byte[] buffer = new byte[4096];
                 for (int n; (n = in.read(buffer)) != -1;) data.write(buffer, 0, n);
-                String text = transcript(data.toString("UTF-8"));
-                result(listener, text, text.isEmpty() ? "No speech detected" : null);
+                return transcript(data.toString("UTF-8"));
             }
         } finally {
             request.disconnect();

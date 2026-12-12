@@ -71,27 +71,18 @@ public class DeepgramTest {
         android.content.SharedPreferences prefs = context.getSharedPreferences("pixelboard.deepgram", 0);
         prefs.edit().putString("key", "encrypted").putString("language", "bn")
                 .putStringSet("profiles", java.util.Collections.singleton("one."))
-                .putString("one.provider", DeepgramProfile.GOOGLE).putString("one.name", "Work")
-                .putBoolean("one.live", true).putString("one.language", "bn-IN").apply();
+                .putString("one.provider", DeepgramGemini.PROVIDER).putString("one.name", "Work")
+                .putString("one.model", "gemini-transcribe-live-1").putString("one.language", "bn-IN").apply();
         assertEquals(2, DeepgramProfile.list(prefs).size());
         assertTrue(DeepgramProfile.active(context).hasKey());
         assertEquals("bn", DeepgramProfile.active(context).language);
         prefs.edit().putString("active", "one.").apply();
         DeepgramProfile profile = DeepgramProfile.active(context);
-        assertTrue(profile.google());
+        assertTrue(profile.gemini());
         assertTrue(profile.live);
         assertFalse(profile.hasKey());
         assertEquals("Work", profile.name);
         assertEquals("bn-IN", profile.language);
-    }
-
-    @Test public void googleRequestAndResponse() throws Exception {
-        org.json.JSONObject body = DeepgramGoogle.payload("bn-BD", new byte[]{1,2});
-        assertEquals("bn-BD", body.getJSONObject("config").getString("languageCode"));
-        assertEquals("AQI=", body.getJSONObject("audio").getString("content"));
-        assertEquals("Hello world", DeepgramGoogle.text(
-                "{'results':[{'alternatives':[{'transcript':'Hello'}]},{'alternatives':[{'transcript':' world'}]}]}"));
-        assertEquals("", DeepgramGoogle.text("{}"));
     }
 
     @Test public void opensProfileSettings() {
@@ -100,5 +91,38 @@ public class DeepgramTest {
         assertFalse(activity.isFinishing());
         android.view.ViewGroup content = activity.findViewById(android.R.id.content);
         assertTrue(content.getChildCount() > 0);
+    }
+
+    @Test public void deletingOriginalDoesNotEraseOtherProfilesOrGesturePreferences() {
+        Context context = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = context.getSharedPreferences(DeepgramProfile.PREFS, 0);
+        prefs.edit().putString("key", "first").putString("iv", "initial")
+                .putString("name","Original").putBoolean("enabled", true).putBoolean("swapped",true)
+                .putStringSet("profiles", java.util.Collections.singleton("other."))
+                .putString("other.provider", DeepgramGemini.PROVIDER).putString("other.name", "Work")
+                .putString("other.key", "second").apply();
+        DeepgramProfile.active(context).delete();
+        assertFalse(prefs.contains("key"));
+        assertFalse(prefs.contains("iv"));
+        assertTrue(prefs.getBoolean("swapped",false));
+        assertEquals("second", prefs.getString("other.key",null));
+        assertEquals(1, DeepgramProfile.list(prefs).size());
+        assertEquals("Work", DeepgramProfile.active(context).name);
+        assertFalse(DeepgramSettings.enabled(context));
+        DeepgramProfile.active(context).delete();
+        assertTrue(DeepgramProfile.list(prefs).isEmpty());
+    }
+
+    @Test public void retiredCloudCannotStartOrBeReused() {
+        Context context = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = context.getSharedPreferences(DeepgramProfile.PREFS, 0);
+        prefs.edit().putString("active","old.").putString("old.key","old-key")
+                .putString("old.provider","Google Cloud Speech-to-Text").putBoolean("enabled",true)
+                .putStringSet("profiles",java.util.Collections.singleton("old.")).apply();
+        assertFalse(DeepgramSettings.enabled(context));
+        assertTrue(DeepgramProfile.list(prefs).isEmpty());
+        assertFalse(DeepgramProfile.active(context).hasKey());
+        assertFalse(DeepgramSettings.enabled(context));
+        assertArrayEquals(new String[]{DeepgramGemini.PROVIDER, "Deepgram"}, DeepgramProfile.SERVICES);
     }
 }

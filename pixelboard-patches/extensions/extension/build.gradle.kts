@@ -100,7 +100,6 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:3.14.9")
-    implementation("com.google.protobuf:protobuf-javalite:3.25.8")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
 }

@@ -3149,7 +3149,7 @@ public final class GboardPatchesSettingsActivity extends Activity
                 }));
 
         ramblerRows.add(new GboardPatchesSettingsContract.ActionRow(
-                "Dictation profiles", "Gemini · Deepgram · Google Cloud · Mic gestures",
+                "Dictation profiles", "Gemini · Deepgram · Mic gestures",
                 true, () -> startActivity(new Intent(this, DeepgramSettingsActivity.class))));
 
         List<GboardPatchesSettingsContract.Row> uiRows =

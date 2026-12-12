@@ -43,7 +43,11 @@ public final class DeepgramSettings {
     }
 
     static boolean enabled(Context context) {
-        return prefs(context).getBoolean("enabled", false);
+        SharedPreferences prefs = prefs(context);
+        if (!prefs.getBoolean("enabled", false)) return false;
+        String id = prefs.getString("active", "");
+        String provider = prefs.getString(id + "provider", "Deepgram");
+        return DeepgramGemini.PROVIDER.equals(provider) || "Deepgram".equals(provider);
     }
 
     static String model(Context context) {
@@ -112,7 +116,13 @@ public final class DeepgramSettings {
         button.setText(title);
         button.setAllCaps(false);
         button.setOnClickListener(v -> action.run());
-        form.addView(button);
+        DeepgramTheme theme = new DeepgramTheme(form.getContext());
+        theme.action(button, false);
+        boolean row = form.getOrientation() == LinearLayout.HORIZONTAL;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(row ? 0 : -1, -2, row ? 1 : 0);
+        if (row && title.equals("Set default")) lp.weight = 1.55f;
+        lp.setMargins(theme.dp(3), theme.dp(5), theme.dp(3), theme.dp(5));
+        form.addView(button, lp);
         return button;
     }
 
@@ -121,19 +131,16 @@ public final class DeepgramSettings {
         ScrollView scroll = new ScrollView(activity);
         LinearLayout form = form(activity, scroll);
         activity.setContentView(scroll);
-        TextView title = new TextView(activity);
-        title.setText("Dictation profiles");
-        title.setTextSize(24);
-        form.addView(title);
+        DeepgramTheme theme = new DeepgramTheme(activity);
+        scroll.setBackgroundColor(theme.bg);
+        theme.heading(form, "Dictation profiles", 27);
         Runnable refresh = () -> show(activity, requestMicPermission, close);
         DeepgramProfile active = DeepgramProfile.active(activity);
-        CheckBox enabled = new CheckBox(activity);
-        enabled.setText("Use profiles on the microphone");
-        enabled.setChecked(enabled(activity));
-        form.addView(enabled);
+        LinearLayout voice = theme.group(form);
+        android.widget.Switch enabled = theme.toggle(voice, "Use dictation profiles", enabled(activity));
         enabled.setOnCheckedChangeListener((v, checked) -> {
             if (checked && !active.hasKey()) {
-                Toast.makeText(activity, "Save a profile with an API key first", Toast.LENGTH_LONG).show();
+                Toast.makeText(activity, "Choose a default profile with an API key first", Toast.LENGTH_LONG).show();
                 enabled.setChecked(false);
                 return;
             }
@@ -144,43 +151,71 @@ public final class DeepgramSettings {
         for (String text : new String[]{"Tap Rambler · Hold for profile", "Tap profile · Hold for Rambler"}) {
             RadioButton item = new RadioButton(activity);
             item.setId(View.generateViewId());
+            item.setTextColor(theme.ink);
+            item.setTextSize(15);
+            item.setMinHeight(theme.dp(46));
+            item.setButtonTintList(theme.tint());
             item.setText(text);
             gestures.addView(item);
         }
         gestures.check(gestures.getChildAt(swapped(activity) ? 1 : 0).getId());
         gestures.setOnCheckedChangeListener((group, id) -> prefs.edit()
                 .putBoolean("swapped", id == group.getChildAt(1).getId()).apply());
-        form.addView(gestures);
-        label(form, "Default profile · " + active.name);
+        voice.addView(gestures);
+
+        theme.heading(form, "Recording bar", 14);
+        LinearLayout bar = theme.group(form);
+        android.widget.Switch show = theme.toggle(bar, "Show profile picker while recording",
+                prefs.getBoolean("showProfilePicker", true));
+        android.widget.Switch vertical = theme.toggle(bar, "Show profiles vertically on the keyboard",
+                prefs.getBoolean("verticalProfiles", false));
+        vertical.setVisibility(show.isChecked() ? View.VISIBLE : View.GONE);
+        show.setOnCheckedChangeListener((v, checked) -> {
+            prefs.edit().putBoolean("showProfilePicker", checked).apply();
+            vertical.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
+        vertical.setOnCheckedChangeListener((v, checked) ->
+                prefs.edit().putBoolean("verticalProfiles", checked).apply());
+        theme.toggle(bar, "Show live provider name before I speak", prefs.getBoolean("showLiveLabel", false))
+                .setOnCheckedChangeListener((v, checked) -> prefs.edit().putBoolean("showLiveLabel", checked).apply());
+
+        theme.heading(form, "Saved profiles", 14);
+        Button add = button(form, "＋  Add profile", () -> {
+            AlertDialog services = new AlertDialog.Builder(activity).setTitle("Choose a service")
+                    .setItems(DeepgramProfile.SERVICES, (d,i) ->
+                            edit(activity, null, DeepgramProfile.SERVICES[i], refresh, requestMicPermission)).show();
+            theme.dialog(services);
+        });
+        theme.action(add, true);
         for (DeepgramProfile profile : DeepgramProfile.list(prefs)) {
             boolean current = profile.prefix.equals(active.prefix);
             String mode = profile.gemini()
                     ? DeepgramGemini.LABELS[DeepgramGemini.index(profile.model)] + (profile.smart ? " · Smart" : " · Verbatim")
-                    : (profile.google() ? "" : profile.model + " · ") + (profile.live ? "Live" : "Normal");
-            label(form, profile.name + (current ? "  ✓" : "") + "\n" + profile.provider + " · " + mode
-                    + " · " + profile.language + (profile.hasKey() ? "" : " · Needs key"));
+                    : "Deepgram " + profile.model + (profile.live ? " · Live" : " · Normal");
+            LinearLayout card = theme.group(form);
+            theme.heading(card, profile.name + (current ? "   ·   Default" : ""), 18);
+            TextView description = theme.heading(card, mode + " · " + profile.language
+                    + (profile.hasKey() ? "" : " · Needs key"), 14);
+            description.setTextColor(theme.muted);
             LinearLayout row = new LinearLayout(activity);
-            form.addView(row);
+            row.setPadding(0, theme.dp(8), 0, theme.dp(4));
+            card.addView(row);
             button(row, "Edit", () -> edit(activity, profile, profile.provider, refresh, requestMicPermission));
             if (!current && profile.hasKey()) button(row, "Set default", () -> {
                 prefs.edit().putString("active", profile.prefix).apply();
                 refresh.run();
             });
-            if (!profile.prefix.isEmpty()) button(row, "Delete", () ->
-                    new AlertDialog.Builder(activity).setMessage("Delete " + profile.name + " and its key?")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Delete", (d,w) -> {
-                        Set<String> ids = new HashSet<>(prefs.getStringSet("profiles", Collections.emptySet()));
-                        ids.remove(profile.prefix);
-                        SharedPreferences.Editor e = prefs.edit().putStringSet("profiles", ids);
-                        for (String k : prefs.getAll().keySet()) if (k.startsWith(profile.prefix)) e.remove(k);
-                        if (current) e.remove("active").putBoolean("enabled", false);
-                        e.apply();
-                        refresh.run();
-                    }).show());
+            button(row, "Delete", () -> {
+                AlertDialog confirm = new AlertDialog.Builder(activity)
+                        .setMessage("Delete " + profile.name + " and its saved key?"
+                                + (current ? " Profile dictation will turn off until you enable it again." : ""))
+                        .setNegativeButton("Cancel", null).setPositiveButton("Delete", (d,w) -> {
+                            profile.delete();
+                            refresh.run();
+                        }).show();
+                theme.dialog(confirm);
+            });
         }
-        String[] providers = {DeepgramGemini.PROVIDER, "Deepgram", DeepgramProfile.GOOGLE};
-        button(form, "+ Add profile", () -> new AlertDialog.Builder(activity).setTitle("Choose a service")
-                .setItems(providers, (d,i) -> edit(activity, null, providers[i], refresh, requestMicPermission)).show());
         button(form, "Done", close);
     }
 
@@ -188,7 +223,7 @@ public final class DeepgramSettings {
             Consumer<Runnable> requestMicPermission) {
         SharedPreferences prefs = prefs(activity);
         boolean gemini = DeepgramGemini.PROVIDER.equals(provider);
-        boolean google = DeepgramProfile.GOOGLE.equals(provider);
+        DeepgramTheme theme = new DeepgramTheme(activity);
         String id = old == null ? UUID.randomUUID().toString() + "." : old.prefix;
         boolean current = prefs.getString("active", "").equals(id);
         ScrollView scroll = new ScrollView(activity);
@@ -224,12 +259,12 @@ public final class DeepgramSettings {
                 new String[]{"Normal · Send on completion", "Live · Stream while speaking"}));
         mode.setSelection(old != null && old.live ? 1 : 0);
         if (!gemini) form.addView(mode);
-        if (!google) label(form, "Transcription model");
+        label(form, "Transcription model");
         Spinner model = new Spinner(activity);
         model.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item,
                 gemini ? DeepgramGemini.LABELS : new String[]{"Nova-3", "Nova-2"}));
         model.setSelection(old == null ? 0 : gemini ? DeepgramGemini.index(old.model) : old.model.equals("nova-2") ? 1 : 0);
-        if (!google) form.addView(model);
+        form.addView(model);
         label(form, "Transcription language");
         Spinner language = new Spinner(activity);
         form.addView(language);
@@ -252,13 +287,6 @@ public final class DeepgramSettings {
             vocabulary.setSaveEnabled(false);
             if (old != null) vocabulary.setText(old.vocabulary);
             form.addView(vocabulary);
-        } else if (google) {
-            List<String> names = new ArrayList<>();
-            for (String code : DeepgramProfile.GOOGLE_LANGS) {
-                names.add(Locale.forLanguageTag(code).getDisplayName(Locale.ENGLISH) + " · " + code);
-            }
-            language.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item, names));
-            if (old != null) language.setSelection(Arrays.asList(DeepgramProfile.GOOGLE_LANGS).indexOf(old.language));
         } else {
             setLanguageOptions(language, old == null ? MODELS[0] : old.model, old == null ? "multi" : old.language);
             model.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -269,13 +297,13 @@ public final class DeepgramSettings {
                 @Override public void onNothingSelected(AdapterView<?> parent) {}
             });
         }
-        label(form, (google ? "Enable Speech-to-Text in Google Cloud. " : "")
-                + "Live sends audio to " + provider + " as you speak. Cancel cannot recall sent audio. "
-                + "If streaming fails, ✓ retries with the full recording. Up to 60 seconds. Charges may apply.");
+        label(form, "Live sends audio to " + provider + " as you speak. Cancel cannot recall sent audio. "
+                + "If streaming fails, ✓ retries with the full recording. Live continues through pauses. Normal holds up to 60 seconds. Charges may apply.");
         CheckBox use = new CheckBox(activity);
         use.setText("Set as default and enable");
         use.setChecked(current || !DeepgramProfile.active(activity).hasKey());
         form.addView(use);
+        theme.fields(form);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(provider)
                 .setView(scroll).setNegativeButton("Cancel", null).setPositiveButton("Save", null);
         if (old != null && old.hasKey()) builder.setNeutralButton("Remove key", (dialog, which) -> {
@@ -287,6 +315,7 @@ public final class DeepgramSettings {
         AlertDialog dialog = builder.create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
+        theme.dialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String title = name.getText().toString().trim();
             if (title.isEmpty()) { name.setError("Enter a name"); return; }
@@ -322,13 +351,12 @@ public final class DeepgramSettings {
             Set<String> ids = new HashSet<>(prefs.getStringSet("profiles", Collections.emptySet()));
             if (!id.isEmpty()) ids.add(id);
             String selectedModel = gemini ? DeepgramGemini.MODELS.get(model.getSelectedItemPosition())
-                    : google ? "default" : MODELS[model.getSelectedItemPosition()];
+                    : MODELS[model.getSelectedItemPosition()];
             if (gemini) edit.putBoolean(id + "smart", smart.isChecked()).putString(id + "vocabulary", hints);
             edit.putStringSet("profiles", ids).putString(id + "name", title).putString(id + "provider", provider)
                     .putString(id + "model", selectedModel)
                     .putBoolean(id + "live", gemini ? DeepgramGemini.live(selectedModel) : mode.getSelectedItemPosition() == 1)
                     .putString(id + "language", gemini ? DeepgramGemini.LANGUAGES.get(language.getSelectedItemPosition())
-                            : google ? DeepgramProfile.GOOGLE_LANGS[language.getSelectedItemPosition()]
                             : ((DeepgramLanguages.Option) language.getSelectedItem()).code);
             if (use.isChecked()) edit.putString("active", id).putBoolean("enabled", true);
             edit.apply();

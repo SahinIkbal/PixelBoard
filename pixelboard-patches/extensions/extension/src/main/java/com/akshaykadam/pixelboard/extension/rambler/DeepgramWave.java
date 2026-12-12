@@ -13,13 +13,13 @@ final class DeepgramWave extends View {
     private final float[] bars = new float[64];
     private long last;
 
-    DeepgramWave(Context context, DeepgramAudio audio) {
+    DeepgramWave(Context context, DeepgramAudio audio, int color) {
         super(context);
         this.audio = audio;
         density = getResources().getDisplayMetrics().density;
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(2.4f * density);
-        paint.setColor(0xffa8a8a8);
+        paint.setColor(color);
         setContentDescription("Listening");
     }
 
@@ -31,8 +31,9 @@ final class DeepgramWave extends View {
             last = now;
         }
         float middle = getHeight() / 2f;
+        float spacing = Math.max(5.5f * density, getWidth() / (float) bars.length);
         for (int i = 0; i < bars.length; i++) {
-            float x = getWidth() - (i + 0.5f) * 5.5f * density;
+            float x = getWidth() - (i + 0.5f) * spacing;
             if (x < 0) break;
             float height = density * 0.6f + bars[bars.length - 1 - i] * middle * 0.84f;
             canvas.drawLine(x, middle - height, x, middle + height, paint);

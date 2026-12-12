@@ -5,15 +5,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import okhttp3.Call;
-import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
-import okio.BufferedSink;
 import okio.ByteString;
 import org.json.JSONObject;
 
@@ -29,10 +25,10 @@ final class DeepgramStream {
     private final CountDownLatch complete = new CountDownLatch(1);
     private final StringBuilder confirmed = new StringBuilder();
     private volatile boolean closed;
+    private volatile boolean heardWords;
     private volatile boolean ending;
     private volatile boolean success;
     private volatile WebSocket socket;
-    private volatile Call call;
 
     DeepgramStream(DeepgramProfile profile, Consumer<String> preview) {
         this.profile = profile;
@@ -45,7 +41,6 @@ final class DeepgramStream {
                 String key = DeepgramSettings.token(profile);
                 if (closed) return;
                 if (profile.gemini()) gemini(key);
-                else if (profile.google()) google(key);
                 else deepgram(key);
             } catch (Exception e) {
                 fail();
@@ -53,14 +48,30 @@ final class DeepgramStream {
         }, "NovaBoard-Live").start();
     }
 
+    boolean disconnected() { return closed && !ending; }
+
     void send(byte[] pcm) {
         if (!closed && !ending) frames.offer(pcm);
+    }
+
+    String finishWindow(byte[] pcm) throws InterruptedException {
+        if (!heardWords && !DeepgramAudio.hasVoiceEnergy(pcm)) {
+            cancel();
+            return "";
+        }
+        return finish();
     }
 
     String finish() throws InterruptedException {
         ending = true;
         frames.offer(END);
-        if (!complete.await(12, TimeUnit.SECONDS)) cancel();
+        if (!complete.await(3, TimeUnit.SECONDS)) {
+            if (!heardWords && !closed) {
+                cancel();
+                return "";
+            }
+            if (!complete.await(7, TimeUnit.SECONDS)) cancel();
+        }
         return success ? confirmed.toString().trim() : null;
     }
 
@@ -69,12 +80,11 @@ final class DeepgramStream {
         frames.clear();
         frames.offer(END);
         if (socket != null) socket.cancel();
-        if (call != null) call.cancel();
         complete.countDown();
     }
 
     private void fail() {
-        if (!closed) preview.accept("Live unavailable · ✓ retries with normal transcription");
+        // Never send transport status to the transcript. Done can retry the stored audio.
         cancel();
     }
 
@@ -87,6 +97,7 @@ final class DeepgramStream {
 
     void update(String text, boolean isFinal) {
         if (closed || text.trim().isEmpty()) return;
+        heardWords = true;
         String next = (confirmed.length() == 0 ? "" : " ") + text.trim();
         if (isFinal) {
             confirmed.append(next);
@@ -153,6 +164,7 @@ final class DeepgramStream {
         }
         JSONObject interim = content.optJSONObject("interimInputTranscription");
         if (interim != null) update(interim.optString("text", ""), false);
+        if (ending && content.optBoolean("turnComplete") && !heardWords) return true;
         return false;
     }
 
@@ -203,34 +215,4 @@ final class DeepgramStream {
         }
     }
 
-    private void google(String key) throws Exception {
-        RequestBody body = new RequestBody() {
-            @Override public MediaType contentType() { return MediaType.parse("application/grpc"); }
-            @Override public boolean isDuplex() { return true; }
-            @Override public void writeTo(BufferedSink sink) throws IOException {
-                DeepgramGrpc.frame(sink, DeepgramGrpc.config(profile.language));
-                new Thread(() -> {
-                    try (BufferedSink output = sink) {
-                        while (!closed) {
-                            byte[] bytes = frames.take();
-                            if (bytes == END || closed) break;
-                            DeepgramGrpc.frame(output, DeepgramGrpc.encode(out -> out.writeByteArray(2, bytes)));
-                        }
-                    } catch (Exception e) { fail(); }
-                }, "NovaBoard-SpeechUpload").start();
-            }
-        };
-        Request request = new Request.Builder()
-                .url("https://speech.googleapis.com/google.cloud.speech.v1.Speech/StreamingRecognize")
-                .header("te", "trailers").header("x-goog-api-key", key).post(body).build();
-        call = CLIENT.newCall(request);
-        if (closed) { call.cancel(); return; }
-        try (Response response = call.execute()) {
-            if (!response.isSuccessful()) throw new IOException();
-            DeepgramGrpc.read(response.body().source(), this::update);
-            String status = response.trailers().get("grpc-status");
-            if (!"0".equals(status != null ? status : response.header("grpc-status"))) throw new IOException();
-            completed();
-        }
-    }
 }

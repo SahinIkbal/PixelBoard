@@ -35,7 +35,7 @@ public class DeepgramGeminiTest {
             assertEquals(model, p.model);
             assertEquals(model.contains("live"), p.live);
             assertEquals(model.replace("-live", ""), DeepgramGemini.normal(model));
-            assertFalse(p.google());
+            assertTrue(p.gemini());
         }
         assertEquals("gemini-transcribe-1", profile("unexpected").model);
     }
