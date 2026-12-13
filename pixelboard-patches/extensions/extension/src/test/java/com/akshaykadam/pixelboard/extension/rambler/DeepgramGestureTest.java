@@ -329,4 +329,323 @@ public class DeepgramGestureTest {
         recorder.listener.complete("late", null);
         assertNull(inserted);
     }
+
+    private android.widget.FrameLayout inputFrame() {
+        android.widget.FrameLayout input = new android.widget.FrameLayout(host);
+        input.setId(android.R.id.inputArea);
+        input.addView(new View(host), new ViewGroup.LayoutParams(-1, 550));
+        host.setContentView(input);
+        return input;
+    }
+
+    @Test public void waveformTogglesKeysWithoutRestartingOrLosingText() {
+        android.widget.FrameLayout input = inputFrame();
+        View keys = input.getChildAt(0);
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("live", true).apply();
+        hold();
+        touch(MotionEvent.ACTION_UP);
+        java.util.function.Consumer<String> preview = ReflectionHelpers.getField(recorder, "preview");
+        preview.accept("first line\nsecond line");
+        View waveform = ReflectionHelpers.getField(gesture, "wave");
+        doubleTap(waveform);
+        assertEquals(View.INVISIBLE, keys.getVisibility());
+        assertTrue(host.getSharedPreferences(DeepgramProfile.PREFS, 0).getBoolean("hideRecordingKeys", false));
+        ViewGroup panel = ReflectionHelpers.getField(gesture, "recordingPanel");
+        View controls = ReflectionHelpers.getField(gesture, "controls");
+        View transcript = ReflectionHelpers.getField(gesture, "transcript");
+        assertNotSame(host.getWindow().getDecorView(), panel.getRootView());
+        assertTrue(panel.indexOfChild(transcript) < panel.indexOfChild(controls));
+        preview.accept("first line\nsecond line\nthird line");
+        android.widget.TextView status = ReflectionHelpers.getField(gesture, "status");
+        assertEquals("first line\nsecond line\nthird line", status.getText().toString());
+        shadowOf(Looper.getMainLooper()).idleFor(500, TimeUnit.MILLISECONDS);
+        doubleTap(waveform);
+        assertEquals(View.VISIBLE, keys.getVisibility());
+        assertTrue(panel.indexOfChild(transcript) > panel.indexOfChild(controls));
+        assertFalse(host.getSharedPreferences(DeepgramProfile.PREFS, 0).getBoolean("hideRecordingKeys", true));
+        assertSame(recorder, ReflectionHelpers.getField(gesture, "audio"));
+        assertFalse(recorder.cancelled);
+        assertFalse(recorder.sent);
+        pressButton("Cancel");
+    }
+
+    private void doubleTap(View wave) {
+        long start = android.os.SystemClock.uptimeMillis();
+        for (int i = 0; i < 2; i++) {
+            long down = start + i * 120;
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent e = MotionEvent.obtain(down, down + 30 * action, action, 10, 10, 0);
+                assertTrue(wave.dispatchTouchEvent(e));
+                e.recycle();
+            }
+        }
+    }
+
+    @Test public void bubbleOptInDragAndRestorePreserveLiveRecording() {
+        android.widget.FrameLayout input = inputFrame();
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("live", true).apply();
+        hold();
+        touch(MotionEvent.ACTION_UP);
+        View wave = ReflectionHelpers.getField(gesture, "wave");
+        wave.performLongClick();
+        assertNull(ReflectionHelpers.getField(gesture, "bubble"));
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("recordingBubble", true).apply();
+        doubleTap(wave);
+        assertEquals(View.INVISIBLE, input.getChildAt(0).getVisibility());
+        assertTrue(wave.performLongClick());
+        DeepgramBubble bubble = ReflectionHelpers.getField(gesture, "bubble");
+        assertNotNull(bubble);
+        android.widget.PopupWindow caption = ReflectionHelpers.getField(bubble, "caption");
+        assertFalse(caption.isShowing());
+        java.util.function.Consumer<String> preview = ReflectionHelpers.getField(recorder, "preview");
+        preview.accept("live caption");
+        assertTrue(caption.isShowing());
+        View orb = ReflectionHelpers.getField(bubble, "orb");
+        android.graphics.Rect area = ReflectionHelpers.getField(bubble, "area");
+        int originalX = ReflectionHelpers.getField(bubble, "x");
+        bubbleTouch(orb, MotionEvent.ACTION_DOWN, 10, 10);
+        bubbleTouch(orb, MotionEvent.ACTION_MOVE, -2000, -2000);
+        bubbleTouch(orb, MotionEvent.ACTION_UP, -2000, -2000);
+        assertEquals(originalX, (int) ReflectionHelpers.getField(bubble, "x"));
+        bubbleTouch(orb, MotionEvent.ACTION_DOWN, 10, 10);
+        waitForHold();
+        bubbleTouch(orb, MotionEvent.ACTION_MOVE, -2000, -2000);
+        bubbleTouch(orb, MotionEvent.ACTION_UP, -2000, -2000);
+        assertEquals(area.left, (int) ReflectionHelpers.getField(bubble, "x"));
+        assertEquals(area.top, (int) ReflectionHelpers.getField(bubble, "y"));
+        assertTrue(caption.isShowing());
+        doubleTap(orb);
+        waitForTap();
+        assertFalse(caption.isShowing());
+        assertNull(ReflectionHelpers.getField(gesture, "bubble"));
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+        assertFalse(host.getSharedPreferences(DeepgramProfile.PREFS, 0).getBoolean("hideRecordingKeys", true));
+        android.widget.TextView status = ReflectionHelpers.getField(gesture, "status");
+        assertEquals("live caption", status.getText().toString());
+        assertFalse(recorder.cancelled);
+        assertFalse(recorder.sent);
+        pressButton("Cancel");
+    }
+
+    private void bubbleTouch(View orb, int action, float x, float y) {
+        MotionEvent e = MotionEvent.obtain(0, 1, action, x, y, 0);
+        assertTrue(orb.dispatchTouchEvent(e));
+        e.recycle();
+    }
+
+    private void waitForHold() {
+        shadowOf(Looper.getMainLooper()).idleFor(ViewConfiguration.getLongPressTimeout() + 1, TimeUnit.MILLISECONDS);
+    }
+
+    private void waitForTap() {
+        shadowOf(Looper.getMainLooper()).idleFor(ViewConfiguration.getDoubleTapTimeout() + 1, TimeUnit.MILLISECONDS);
+    }
+
+    private void enableBubble() {
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit()
+                .putBoolean("recordingBubble", true).putBoolean("bubbleActive", true).apply();
+        ReflectionHelpers.callInstanceMethod(gesture, "scheduleIdle");
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private View currentOrb() {
+        DeepgramBubble b = ReflectionHelpers.getField(gesture, "bubble");
+        assertNotNull(b);
+        return ReflectionHelpers.getField(b, "orb");
+    }
+
+    private void tapOrb() {
+        View orb = currentOrb();
+        bubbleTouch(orb, MotionEvent.ACTION_DOWN, 10, 10);
+        bubbleTouch(orb, MotionEvent.ACTION_UP, 10, 10);
+        waitForTap();
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void rememberedBubbleSuppressesFirstKeyboardLayoutBeforePopupExists() {
+        android.widget.FrameLayout input = inputFrame();
+        View root = host.getWindow().getDecorView();
+        root.layout(0, 0, 640, 1200);
+        InputMethodService.Insets insets = new InputMethodService.Insets();
+        insets.contentTopInsets = 650;
+        insets.touchableRegion.set(0, 650, 640, 1200);
+        assertFalse(gesture.applyBubbleInsets(insets));
+        assertEquals(650, insets.contentTopInsets);
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit()
+                .putBoolean("recordingBubble", true).putBoolean("bubbleActive", true).apply();
+        ReflectionHelpers.callInstanceMethod(gesture, "scheduleIdle");
+        assertNull(ReflectionHelpers.getField(gesture, "bubble"));
+        assertEquals(View.INVISIBLE, input.getChildAt(0).getVisibility());
+        assertTrue(gesture.applyBubbleInsets(insets));
+        assertEquals(root.getHeight(), insets.contentTopInsets);
+        assertEquals(root.getHeight(), insets.visibleTopInsets);
+        assertEquals(InputMethodService.Insets.TOUCHABLE_INSETS_REGION, insets.touchableInsets);
+        assertTrue(insets.touchableRegion.isEmpty());
+        shadowOf(Looper.getMainLooper()).idle();
+        doubleTap(currentOrb());
+        assertFalse(gesture.applyBubbleInsets(insets));
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+    }
+
+    @Test public void rememberedBubbleRequiresTapForAudioAndReturnsIdleAfterDone() {
+        android.widget.FrameLayout input = inputFrame();
+        enableBubble();
+        assertFalse(recorder.started);
+        assertEquals(View.INVISIBLE, input.getChildAt(0).getVisibility());
+        ViewGroup orb = (ViewGroup) currentOrb();
+        View popup = orb.getRootView();
+        tapOrb();
+        assertTrue(recorder.started);
+        assertFalse(recorder.sent);
+        assertSame(orb, currentOrb());
+        assertEquals(1, orb.getChildCount());
+        View waveform = orb.getChildAt(0);
+        assertTrue(waveform instanceof DeepgramWave);
+        tapOrb();
+        assertTrue(recorder.sent);
+        assertSame(waveform, orb.getChildAt(0));
+        recorder.listener.complete("bubble test", null);
+        assertSame(orb, currentOrb());
+        assertSame(popup, currentOrb().getRootView());
+        assertTrue(gesture.applyBubbleInsets(new InputMethodService.Insets()));
+        assertTrue(orb.getChildAt(0) instanceof android.widget.ImageView);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("bubble test", inserted);
+        assertNull(ReflectionHelpers.getField(gesture, "audio"));
+        assertEquals(View.INVISIBLE, input.getChildAt(0).getVisibility());
+        doubleTap(currentOrb());
+        waitForTap();
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+        ReflectionHelpers.callInstanceMethod(gesture, "scheduleIdle");
+        shadowOf(Looper.getMainLooper()).idle();
+        assertNull(ReflectionHelpers.getField(gesture, "bubble"));
+    }
+
+    @Test public void dropOnCrossCancelsAndKeepsBubbleIdle() {
+        inputFrame();
+        enableBubble();
+        tapOrb();
+        View orb = currentOrb();
+        DeepgramBubble bubble = ReflectionHelpers.getField(gesture, "bubble");
+        int x = ReflectionHelpers.getField(bubble, "x");
+        int y = ReflectionHelpers.getField(bubble, "y");
+        bubbleTouch(orb, MotionEvent.ACTION_DOWN, 0, 0);
+        waitForHold();
+        android.widget.PopupWindow target = ReflectionHelpers.getField(bubble, "target");
+        assertTrue(target.isShowing());
+        android.graphics.Rect drop = ReflectionHelpers.getField(bubble, "drop");
+        bubbleTouch(orb, MotionEvent.ACTION_MOVE, drop.left - x, drop.top - y);
+        assertFalse(recorder.cancelled);
+        bubbleTouch(orb, MotionEvent.ACTION_UP, drop.left - x, drop.top - y);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(target.isShowing());
+        assertTrue(recorder.cancelled);
+        assertFalse(recorder.sent);
+        assertSame(orb, currentOrb());
+        assertNull(ReflectionHelpers.getField(gesture, "audio"));
+    }
+
+    @Test public void rememberedBubbleSkipsPasswordFields() {
+        android.widget.FrameLayout input = inputFrame();
+        editor.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        enableBubble();
+        assertNull(ReflectionHelpers.getField(gesture, "bubble"));
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+        assertFalse(recorder.started);
+    }
+
+    private int controlsBottom() {
+        View decor = host.getWindow().getDecorView();
+        decor.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.EXACTLY));
+        decor.layout(0, 0, 720, 1500);
+        View controls = ReflectionHelpers.getField(gesture, "controls");
+        View window = controls.getRootView();
+        assertNotSame(decor, window);
+        android.view.WindowManager.LayoutParams lp = (android.view.WindowManager.LayoutParams) window.getLayoutParams();
+        assertEquals(android.view.Gravity.BOTTOM, lp.gravity & android.view.Gravity.VERTICAL_GRAVITY_MASK);
+        assertEquals(0, lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        assertTrue((lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0);
+        window.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.AT_MOST));
+        window.layout(0, 0, 720, window.getMeasuredHeight());
+        return window.getHeight() - inWindow(controls).bottom + lp.y;
+    }
+
+    private android.graphics.Rect inWindow(View view) {
+        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, view.getWidth(), view.getHeight());
+        ((ViewGroup) view.getRootView()).offsetDescendantRectToMyCoords(view, bounds);
+        return bounds;
+    }
+
+    private void tapAtButton(String field) {
+        View button = ReflectionHelpers.getField(gesture, field);
+        android.graphics.Rect xy = inWindow(button);
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent e = MotionEvent.obtain(now, now, action, xy.centerX(), xy.centerY(), 0);
+            assertTrue(button.getRootView().dispatchTouchEvent(e));
+            e.recycle();
+        }
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void bottomBarStaysTouchableAndRememberedAcrossSessions() {
+        android.widget.FrameLayout input = inputFrame();
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("live", true).apply();
+        hold();
+        touch(MotionEvent.ACTION_UP);
+        View waveform = ReflectionHelpers.getField(gesture, "wave");
+        doubleTap(waveform);
+        int bottom = controlsBottom();
+        assertEquals(550, input.getChildAt(0).getMeasuredHeight());
+        java.util.function.Consumer<String> preview = ReflectionHelpers.getField(recorder, "preview");
+        preview.accept("one\ntwo\nthree\nfour\nfive\nsix");
+        assertEquals(bottom, controlsBottom());
+        tapAtButton("cancelButton");
+        assertTrue(recorder.cancelled);
+        assertFalse(recorder.sent);
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+        hold();
+        touch(MotionEvent.ACTION_UP);
+        assertEquals(View.INVISIBLE, input.getChildAt(0).getVisibility());
+        assertEquals(bottom, controlsBottom());
+        tapAtButton("doneButton");
+        assertTrue(recorder.sent);
+        recorder.listener.complete("saved", null);
+        assertEquals("saved", inserted);
+    }
+
+    @Test public void compactDefaultRestoresKeyboardAfterDone() {
+        android.widget.FrameLayout input = inputFrame();
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("hideRecordingKeys", true)
+                .putBoolean("showProfilePicker", false).apply();
+        hold();
+        touch(MotionEvent.ACTION_UP);
+        assertEquals(View.INVISIBLE, input.getChildAt(0).getVisibility());
+        Button done = ReflectionHelpers.getField(gesture, "doneButton");
+        assertTrue(done.performClick());
+        recorder.listener.complete("Done", null);
+        assertEquals("Done", inserted);
+        assertEquals(1, input.getChildCount());
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+    }
+
+    @Test public void compactPickerOpensAboveBarAndRestoresKeysOnCancel() {
+        android.widget.FrameLayout input = inputFrame();
+        host.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("hideRecordingKeys", true)
+                .putBoolean("verticalProfiles", true).putString("key", "saved").apply();
+        hold();
+        touch(MotionEvent.ACTION_UP);
+        Button picker = ReflectionHelpers.getField(gesture, "picker");
+        assertTrue(picker.performClick());
+        ViewGroup panel = ReflectionHelpers.getField(gesture, "recordingPanel");
+        View choices = ReflectionHelpers.getField(gesture, "choices");
+        assertEquals(0, panel.indexOfChild(choices));
+        assertEquals(View.VISIBLE, choices.getVisibility());
+        Button cancel = ReflectionHelpers.getField(gesture, "cancelButton");
+        assertTrue(cancel.performClick());
+        assertEquals(View.VISIBLE, input.getChildAt(0).getVisibility());
+        assertEquals(1, input.getChildCount());
+    }
 }

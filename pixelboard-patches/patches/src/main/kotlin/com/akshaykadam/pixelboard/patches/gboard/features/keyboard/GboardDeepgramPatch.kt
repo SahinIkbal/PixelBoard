@@ -20,6 +20,36 @@ internal val gboardDeepgramPatch = bytecodePatch(
     execute {
         // The implementation can move between LatinIME and its obfuscated base classes.
         val latin = "Lcom/android/inputmethod/latin/LatinIME;"
+        // Gboard's final onComputeInsets can live on an obfuscated ancestor.
+        // Outside bubble mode continue into the unmodified keyboard logic.
+        val insetsCall = RuntimeCallId.DEEPGRAM_BUBBLE_INSETS
+        var owner = latin
+        while (owner != "Landroid/inputmethodservice/InputMethodService;") {
+            val target = GboardMethodTarget(
+                owner, "onComputeInsets", listOf("Landroid/inputmethodservice/InputMethodService\$Insets;"), "V",
+            )
+            val method = findMutableMethodOrNull(target)
+            val body = method?.implementation
+            if (method != null && body != null) {
+                if (body.registerCount > 2 &&
+                    body.instructions.none { it.isMethodReference(RuntimeAbiCatalog.abi(insetsCall).reference) }
+                ) {
+                    method.addInstructions(
+                        0,
+                        """
+                        ${RuntimeCallEmitter.invoke(insetsCall, "p0 .. p1")}
+                        move-result v0
+                        if-eqz v0, :stock_insets
+                        return-void
+                        :stock_insets
+                        nop
+                        """.trimIndent(),
+                    )
+                }
+                break
+            }
+            owner = runCatching { mutableClassDefBy(owner).superclass }.getOrNull() ?: break
+        }
         val parameters = listOf("Landroid/view/inputmethod/EditorInfo;", "Z")
         var type = latin
         val call = RuntimeCallId.DEEPGRAM_INPUT_START

@@ -20,6 +20,8 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import java.util.ArrayList;
 import android.view.Window;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -64,10 +66,16 @@ public final class DeepgramGesture implements InvocationHandler {
     private String selectedId;
     private int surface, ink, keyFill, accent, accentInk;
     private boolean vertical;
+    private boolean compact;
+    private android.widget.PopupWindow compactWindow;
+    private DeepgramBubble bubble;
+    private String liveText = "";
+    private FrameLayout.LayoutParams expandedPosition;
+    private final ArrayList<View> hiddenViews = new ArrayList<>();
     private final Runnable completionTimeout = this::timeout;
     private void timeout() {
         if (audio == null) return;
-        reset();
+        returnToIdle();
         Toast.makeText(ime, "Transcription timed out", Toast.LENGTH_SHORT).show();
     }
     private InputConnection stockConnection;
@@ -136,8 +144,11 @@ public final class DeepgramGesture implements InvocationHandler {
             if (callback == null) return;
             if (Proxy.isProxyClass(callback.getClass())
                     && Proxy.getInvocationHandler(callback) instanceof DeepgramGesture existing) {
-                if (existing.audio != null && existing.current()) return;
+                if ((existing.audio != null || existing.bubble != null) && existing.current()
+                        && allowed(existing.editor.inputType) && DeepgramSettings.enabled(ime)
+                        && (existing.bubble == null || existing.bubbleEnabled())) return;
                 existing.reset();
+                existing.scheduleIdle();
                 return;
             }
             if (!DeepgramSettings.enabled(ime)) return;
@@ -145,6 +156,7 @@ public final class DeepgramGesture implements InvocationHandler {
                     new Microphone(window.getDecorView()), DeepgramAudio::new);
             window.setCallback((Window.Callback) Proxy.newProxyInstance(
                     DeepgramGesture.class.getClassLoader(), new Class<?>[]{Window.Callback.class}, gesture));
+            gesture.scheduleIdle();
         } catch (RuntimeException ignored) {
             // A locked user profile or an unavailable window must not prevent keyboard startup.
         }
@@ -179,6 +191,7 @@ public final class DeepgramGesture implements InvocationHandler {
         if (action == MotionEvent.ACTION_DOWN) {
             consuming = false;
             if (down != null) reset();
+            if (compactWindow != null || bubble != null) return false;
             if (vertical && choices != null && choices.isShown()) {
                 if (choices.getGlobalVisibleRect(bounds) && bounds.contains((int)event.getX(), (int)event.getY())) return false;
                 if (!recordingPanel.getGlobalVisibleRect(bounds) || !bounds.contains((int)event.getX(), (int)event.getY())) {
@@ -259,7 +272,7 @@ public final class DeepgramGesture implements InvocationHandler {
 
     private void checkEditor() {
         if (!current()) reset();
-        else main.postDelayed(monitor, 100);
+        else main.postDelayed(monitor, audio == null ? 300 : 100);
     }
 
     private void longPress() {
@@ -300,11 +313,18 @@ public final class DeepgramGesture implements InvocationHandler {
         down.recycle();
         down = null;
         if (!swapped) root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        startSession(false);
+    }
+
+    private void startSession(boolean floating) {
         audio = recorder.get();
         DeepgramAudio session = audio;
-        showRecordingControls();
+        showRecordingControls(floating);
+        if (floating) bubble.setSession(audio);
         audio.onPreview(text -> {
             if (audio == session && current() && !text.trim().isEmpty()) {
+                liveText = text;
+                if (bubble != null) bubble.preview(text);
                 status.setText(text);
                 if (choices.getVisibility() != View.VISIBLE) transcript.setVisibility(View.VISIBLE);
                 followTranscript();
@@ -319,7 +339,7 @@ public final class DeepgramGesture implements InvocationHandler {
                     Toast.makeText(ime, "Could not insert transcript", Toast.LENGTH_SHORT).show();
                 }
             }
-            reset();
+            returnToIdle();
         });
     }
 
@@ -428,18 +448,26 @@ public final class DeepgramGesture implements InvocationHandler {
             int x = anchor[0] - origin[0] + picker.getWidth() / 2 - width / 2;
             FrameLayout.LayoutParams pos = new FrameLayout.LayoutParams(width, -2, Gravity.TOP | Gravity.LEFT);
             pos.leftMargin = Math.max(edge, Math.min(x, root.getWidth() - edge - width));
-            pos.topMargin = anchor[1] - origin[1] + picker.getHeight() + dp(10);
-            root.addView(choices, pos);
+            if (compact) {
+                // Keep the list in the IME's touchable area when there are no keys below it.
+                LinearLayout.LayoutParams menu = new LinearLayout.LayoutParams(width, -2);
+                menu.leftMargin = Math.max(0, pos.leftMargin - edge);
+                recordingPanel.addView(choices, 0, menu);
+            } else {
+                pos.topMargin = anchor[1] - origin[1] + picker.getHeight() + dp(10);
+                root.addView(choices, pos);
+            }
         }
-        if (vertical && !open && choices.getParent() == root) root.removeView(choices);
+        if (vertical && !open && choices.getParent() instanceof ViewGroup parent) parent.removeView(choices);
         choices.setVisibility(open ? View.VISIBLE : View.GONE);
         transcript.setVisibility(!open && status.length() > 0 ? View.VISIBLE : View.GONE);
-        picker.setText(picker.getTag() + (open ? "  ▴" : "  ▾"));
+        picker.setText(picker.getTag() + (open != compact ? "  ▴" : "  ▾"));
         if (!open) followTranscript();
     }
 
     private void select(DeepgramProfile item) {
         followLatest = true;
+        liveText = "";
         selectedId = item.prefix;
         audio.select(item);
         picker.setTag(item.name);
@@ -450,7 +478,250 @@ public final class DeepgramGesture implements InvocationHandler {
         toggleChoices(false);
     }
 
-    private void showRecordingControls() {
+    private void hideDuringDictation(View view) {
+        if (view != null && view.getVisibility() == View.VISIBLE && view != recordingPanel) {
+            if (!hiddenViews.contains(view)) hiddenViews.add(view);
+            // Preserve Gboard's measured keyboard and touchable IME region.
+            view.setVisibility(View.INVISIBLE);
+        }
+    }
+
+    private void restoreKeyboard() {
+        if (bubbleLayout) {
+            bubbleLayout = false;
+            root.getViewTreeObserver().removeOnPreDrawListener(beforeDraw);
+            root.requestLayout();
+        }
+        for (View view : hiddenViews) view.setVisibility(View.VISIBLE);
+        hiddenViews.clear();
+        compact = false;
+    }
+
+    private void detachPanel() {
+        if (compactWindow != null) {
+            compactWindow.dismiss();
+            compactWindow = null;
+        }
+        if (recordingPanel != null && recordingPanel.getParent() instanceof ViewGroup parent)
+            parent.removeView(recordingPanel);
+    }
+
+    private void hideKeyboard() {
+        View input = root.findViewById(android.R.id.inputArea);
+        if (input instanceof ViewGroup host) {
+            for (int i = 0; i < host.getChildCount(); i++) hideDuringDictation(host.getChildAt(i));
+        } else {
+            hideDuringDictation(root.findViewById(android.R.id.content));
+        }
+        hideDuringDictation(root.findViewById(android.R.id.candidatesArea));
+    }
+
+    private void arrangeRecording(boolean hideKeys) {
+        detachPanel();
+        restoreKeyboard();
+        compact = hideKeys;
+        // Reorder existing controls without touching the audio session or its transcript.
+        recordingPanel.removeView(controls);
+        recordingPanel.addView(controls, compact ? recordingPanel.getChildCount() : 0);
+        if (compact) {
+            hideKeyboard();
+            // Gboard can exclude the entire hidden keyboard from its touchable region.
+            // An IME subwindow gets its own touch target without moving editor focus.
+            FrameLayout holder = new FrameLayout(root.getContext());
+            holder.addView(recordingPanel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            compactWindow = DeepgramBubble.window(root, holder, root.getWidth(), -2);
+            int offset = root.getPaddingBottom();
+            android.view.WindowInsets insets = root.getRootWindowInsets();
+            if (insets != null) {
+                int navigation = android.os.Build.VERSION.SDK_INT >= 30
+                        ? insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                        : insets.getSystemWindowInsetBottom();
+                offset = Math.max(offset, navigation);
+            }
+            try {
+                compactWindow.showAtLocation(root, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, offset);
+            } catch (android.view.WindowManager.BadTokenException denied) {
+                arrangeRecording(false);
+                return;
+            }
+        } else {
+            root.addView(recordingPanel, expandedPosition);
+        }
+        wave.setContentDescription((compact ? "Listening. Double tap to show keys" : "Listening. Double tap to hide keys")
+                + (bubbleEnabled() ? ". Long press for bubble" : ""));
+        toggleChoices(false);
+    }
+
+    private boolean bubbleEnabled() {
+        return ime.getSharedPreferences(DeepgramProfile.PREFS, 0).getBoolean("recordingBubble", false);
+    }
+
+    private void setKeysHidden(boolean hide) {
+        toggleChoices(false);
+        ime.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("hideRecordingKeys", hide).apply();
+        arrangeRecording(hide);
+    }
+
+    // The bubble and caption are independent touchable IME subwindows. Leave the
+    // editor its full height and let touches outside those windows reach the app.
+    public static boolean onBubbleInsets(InputMethodService ime, InputMethodService.Insets insets) {
+        if (ime.getWindow() == null || ime.getWindow().getWindow() == null) return false;
+        Window.Callback callback = ime.getWindow().getWindow().getCallback();
+        return callback != null && Proxy.isProxyClass(callback.getClass())
+                && Proxy.getInvocationHandler(callback) instanceof DeepgramGesture gesture
+                && gesture.applyBubbleInsets(insets);
+    }
+
+    boolean applyBubbleInsets(InputMethodService.Insets insets) {
+        if (!bubbleLayout) return false;
+        insets.contentTopInsets = root.getHeight();
+        insets.visibleTopInsets = root.getHeight();
+        insets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION;
+        insets.touchableRegion.setEmpty();
+        return true;
+    }
+
+    private boolean bubbleLayout;
+    private final android.view.ViewTreeObserver.OnPreDrawListener beforeDraw = () -> {
+        if (bubbleLayout) hideKeyboard();
+        return true;
+    };
+
+    private void enterBubbleLayout() {
+        if (!bubbleLayout) {
+            bubbleLayout = true;
+            root.getViewTreeObserver().addOnPreDrawListener(beforeDraw);
+            root.requestLayout();
+        }
+        hideKeyboard();
+    }
+
+    private final Runnable idleStart = this::showIdle;
+    private int idleRetries;
+
+    private void scheduleIdle() {
+        if (!bubbleEnabled() || !ime.getSharedPreferences(DeepgramProfile.PREFS, 0)
+                .getBoolean("bubbleActive", false)) return;
+        EditorInfo info = ime.getCurrentInputEditorInfo();
+        if (!DeepgramSettings.enabled(ime) || (info != null && !allowed(info.inputType))) return;
+        // Suppress the keyboard before Android's first layout. Only creation of
+        // the popup needs to wait for a valid editor and window token.
+        if (info != null) enterBubbleLayout();
+        idleRetries = 10;
+        main.post(idleStart);
+    }
+
+    private void returnToIdle() {
+        if (bubble == null || !current() || !bubbleEnabled() || !DeepgramSettings.enabled(ime)) {
+            reset();
+            return;
+        }
+        clearSession();
+        bubble.setSession(null);
+        main.postDelayed(monitor, 200);
+    }
+
+    // onStartInputView runs before the keyboard is attached on some devices.
+    // Restoring the layout must never start a microphone session.
+    private void showIdle() {
+        if (audio != null || bubble != null || down != null) return;
+        EditorInfo info = ime.getCurrentInputEditorInfo();
+        if (!bubbleEnabled() || !DeepgramSettings.enabled(ime) || (info != null && !allowed(info.inputType))) {
+            restoreKeyboard();
+            return;
+        }
+        if (info == null || ime.getCurrentInputConnection() == null || !ime.isInputViewShown()
+                || !root.isShown() || root.getWindowVisibility() != View.VISIBLE || root.getWindowToken() == null) {
+            if (--idleRetries > 0) main.postDelayed(idleStart, 50);
+            else restoreKeyboard();
+            return;
+        }
+        editor = info;
+        connection = ime.getCurrentInputConnection();
+        palette();
+        openBubble();
+        if (bubble != null) main.postDelayed(monitor, 200);
+    }
+
+    private boolean showBubble(View pressed) {
+        if (audio == null || bubble != null || !bubbleEnabled() || wave.getVisibility() != View.VISIBLE) return false;
+        toggleChoices(false);
+        detachPanel();
+        openBubble();
+        return true;
+    }
+
+    private void openBubble() {
+        enterBubbleLayout();
+        bubble = new DeepgramBubble(root, audio, surface, ink, accent, accentInk,
+                this::tapBubble, this::exitBubble, this::cancelSession);
+        try {
+            bubble.show();
+            bubble.preview(liveText);
+            ime.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("bubbleActive", true).apply();
+        } catch (android.view.WindowManager.BadTokenException denied) {
+            exitBubble();
+        }
+    }
+
+    private void tapBubble() {
+        if (!current() || !allowed(editor.inputType) || !DeepgramSettings.enabled(ime)) {
+            reset();
+            return;
+        }
+        if (audio != null) {
+            finishRecording();
+            return;
+        }
+        main.removeCallbacks(monitor);
+        View mic = microphone.get();
+        if (mic == null || !mic.getGlobalVisibleRect(bounds)) {
+            bounds.top = Math.max(0, root.getHeight() - dp(280));
+        }
+        startSession(true);
+    }
+
+    private void cancelSession() {
+        if (audio != null) audio.cancelByUser();
+        returnToIdle();
+    }
+
+    private void exitBubble() {
+        if (bubble == null) return;
+        ime.getSharedPreferences(DeepgramProfile.PREFS, 0).edit().putBoolean("bubbleActive", false)
+                .putBoolean("hideRecordingKeys", false).apply();
+        if (audio == null) {
+            reset();
+            return;
+        }
+        bubble.close();
+        bubble = null;
+        arrangeRecording(false);
+    }
+
+    private void installGestures(View view) {
+        view.setOnLongClickListener(this::showBubble);
+        view.setOnClickListener(v -> {
+            if (audio != null && bubble == null && wave.getVisibility() == View.VISIBLE) setKeysHidden(!compact);
+        });
+        android.view.GestureDetector detector = new android.view.GestureDetector(root.getContext(),
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public void onLongPress(MotionEvent e) {
+                if (view.isShown() && (view == wave || view == controls)) view.performLongClick();
+            }
+            @Override public boolean onDoubleTapEvent(MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_UP) view.performClick();
+                return true;
+            }
+        });
+        view.setOnTouchListener((v, e) -> {
+            detector.onTouchEvent(e);
+            return true;
+        });
+    }
+
+    private void showRecordingControls(boolean floating) {
         palette();
         DeepgramProfile active = DeepgramProfile.active(ime);
         boolean showPicker = active.prefs.getBoolean("showProfilePicker", true);
@@ -468,12 +739,14 @@ public final class DeepgramGesture implements InvocationHandler {
         controls.setGravity(Gravity.CENTER_VERTICAL);
         recordingPanel.addView(controls);
         cancelButton = icon("Cancel", "×", ink, keyFill);
-        cancelButton.setOnClickListener(view -> reset());
+        cancelButton.setOnClickListener(view -> cancelSession());
         wave = new DeepgramWave(ime, audio, KeyboardThemeColors.blendColors(surface, ink, 0.72f));
         LinearLayout.LayoutParams bars = new LinearLayout.LayoutParams(0, dp(38), 1);
         bars.leftMargin = dp(10);
         if (!showPicker) bars.rightMargin = dp(10);
         controls.addView(wave, bars);
+        installGestures(wave);
+        installGestures(controls);
         picker = new Button(ime);
         picker.setBackgroundColor(Color.TRANSPARENT);
         picker.setAllCaps(false);
@@ -489,6 +762,7 @@ public final class DeepgramGesture implements InvocationHandler {
 
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         position.topMargin = Math.max(0, Math.min(bounds.top, root.getHeight() - dp(104)));
+        expandedPosition = position;
         int space = Math.max(dp(44), root.getHeight() - position.topMargin - dp(68));
         choices = vertical ? limitedScroll(Math.min(space, dp(212))) : new HorizontalScrollView(ime);
         list = new LinearLayout(ime);
@@ -506,6 +780,15 @@ public final class DeepgramGesture implements InvocationHandler {
         } else recordingPanel.addView(choices);
         followLatest = true;
         transcript = new ScrollView(ime) {
+            @Override protected void onMeasure(int width, int height) {
+                if (compact) {
+                    int limit = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED
+                            ? space : Math.min(space, MeasureSpec.getSize(height));
+                    height = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST);
+                }
+                super.onMeasure(width, height);
+            }
+
             @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
                 super.onScrollChanged(x, y, oldX, oldY);
                 if (!canScrollVertically(1)) followLatest = true;
@@ -531,7 +814,7 @@ public final class DeepgramGesture implements InvocationHandler {
             if (showPicker && item.hasKey()) option(item);
         }
         if (showPicker) picker.setOnClickListener(v -> toggleChoices(choices.getVisibility() != View.VISIBLE));
-        root.addView(recordingPanel, position);
+        if (!floating) arrangeRecording(active.prefs.getBoolean("hideRecordingKeys", false));
     }
 
     private ScrollView limitedScroll(int maxHeight) {
@@ -552,6 +835,8 @@ public final class DeepgramGesture implements InvocationHandler {
             reset();
             return;
         }
+        if (doneButton.getVisibility() != View.VISIBLE) return;
+        if (bubble != null) bubble.finishing();
         doneButton.setVisibility(View.GONE);
         toggleChoices(false);
         picker.setVisibility(View.GONE);
@@ -567,13 +852,25 @@ public final class DeepgramGesture implements InvocationHandler {
     }
 
     private void reset() {
+        clearSession();
+        if (bubble != null) bubble.close();
+        bubble = null;
+        restoreKeyboard();
+        connection = null;
+        editor = null;
+    }
+
+    private void clearSession() {
+        main.removeCallbacks(idleStart);
         main.removeCallbacks(hold);
         main.removeCallbacks(monitor);
         main.removeCallbacks(completionTimeout);
         if (choices != null && choices.getParent() == root) root.removeView(choices);
         if (down != null) down.recycle();
         if (audio != null) audio.cancel();
-        if (recordingPanel != null) root.removeView(recordingPanel);
+        liveText = "";
+        detachPanel();
+        expandedPosition = null;
         down = null;
         audio = null;
         wave = null;
@@ -586,7 +883,5 @@ public final class DeepgramGesture implements InvocationHandler {
         status = null;
         doneButton = null;
         cancelButton = null;
-        connection = null;
-        editor = null;
     }
 }

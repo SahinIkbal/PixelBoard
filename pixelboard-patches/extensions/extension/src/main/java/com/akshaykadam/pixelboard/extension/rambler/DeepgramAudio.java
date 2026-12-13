@@ -44,6 +44,13 @@ class DeepgramAudio {
         }
     }
     private volatile boolean cancelled;
+    private volatile boolean cancelledByUser;
+    private DeepgramHistory history;
+
+    void cancelByUser() {
+        cancelledByUser = true;
+        cancel();
+    }
 
     private volatile DeepgramProfile profile;
     private volatile DeepgramStream stream;
@@ -80,6 +87,7 @@ class DeepgramAudio {
         if (profile == null) profile = DeepgramProfile.active(context);
         new Thread(() -> {
             try {
+                history = DeepgramHistory.begin(context);
                 byte[] pcm = record(context);
                 if (cancelled) return;
                 if (!finished) {
@@ -87,6 +95,7 @@ class DeepgramAudio {
                     decision.await();
                     if (cancelled) return;
                 }
+                closeHistory();
                 if (pcm.length < RATE / 4 && segments.isEmpty()) {
                     result(listener, null, "Recording was too short");
                     return;
@@ -114,9 +123,15 @@ class DeepgramAudio {
                 result(listener, null, finished ? "Transcription failed. Check your connection."
                         : "Microphone unavailable. Check Gboard microphone permission.");
             } finally {
+                closeHistory();
                 if (stream != null) stream.cancel();
             }
         }, "PixelBoard-Deepgram").start();
+    }
+
+    private void closeHistory() {
+        if (history != null) history.finish(finished, cancelledByUser);
+        history = null;
     }
 
     private static final class DictationError extends Exception {
@@ -125,6 +140,10 @@ class DeepgramAudio {
 
     private String recognize(Context context, DeepgramProfile target, byte[] bytes) throws Exception {
         if (!DeepgramSettings.enabled(context)) throw new DictationError("Dictation profiles are disabled");
+        return recognizeSaved(target, bytes);
+    }
+
+    String recognizeSaved(DeepgramProfile target, byte[] bytes) throws Exception {
         String key;
         try { key = DeepgramSettings.token(target); }
         catch (Exception e) { throw new DictationError("Re-enter the key in Dictation profiles"); }
@@ -158,6 +177,7 @@ class DeepgramAudio {
     }
 
     private void rotateStream(byte[] bytes) {
+        if (history != null) history.append(bytes);
         DeepgramStream previous = stream;
         Segment segment = new Segment(previous.profile, previous, bytes);
         synchronized (segments) {
@@ -285,7 +305,9 @@ class DeepgramAudio {
                     quiet = 0;
                 }
             }
-            return data.toByteArray();
+            byte[] tail = data.toByteArray();
+            if (history != null) history.append(tail);
+            return tail;
         } finally {
             mic.release();
         }

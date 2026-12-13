@@ -70,12 +70,14 @@ public final class DeepgramSettings {
         }
     }
 
-    private static synchronized SecretKey secret() throws Exception {
+    private static SecretKey secret() throws Exception { return secret(ALIAS); }
+
+    static synchronized SecretKey secret(String alias) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
+        if (store.containsAlias(alias)) return (SecretKey) store.getKey(alias, null);
         KeyGenerator generator = KeyGenerator.getInstance("AES", "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+        generator.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
@@ -165,6 +167,16 @@ public final class DeepgramSettings {
 
         theme.heading(form, "Recording bar", 14);
         LinearLayout bar = theme.group(form);
+        theme.toggle(bar, "Hide keyboard keys while recording", prefs.getBoolean("hideRecordingKeys", false))
+                .setOnCheckedChangeListener((v, checked) -> prefs.edit().putBoolean("hideRecordingKeys", checked).apply());
+        theme.toggle(bar, "Long press waveform for floating bubble", prefs.getBoolean("recordingBubble", false))
+                .setOnCheckedChangeListener((v, checked) -> {
+                    SharedPreferences.Editor edit = prefs.edit().putBoolean("recordingBubble", checked);
+                    if (!checked) edit.remove("bubbleActive");
+                    edit.apply();
+                });
+        TextView hint = theme.heading(bar, "Double tap the waveform to hide or show keys. Bubble mode is remembered. Tap the bubble to start or finish. Double tap for the keyboard. Hold to move, then drop on × to cancel.", 14);
+        hint.setTextColor(theme.muted);
         android.widget.Switch show = theme.toggle(bar, "Show profile picker while recording",
                 prefs.getBoolean("showProfilePicker", true));
         android.widget.Switch vertical = theme.toggle(bar, "Show profiles vertically on the keyboard",
@@ -179,6 +191,11 @@ public final class DeepgramSettings {
         theme.toggle(bar, "Show live provider name before I speak", prefs.getBoolean("showLiveLabel", false))
                 .setOnCheckedChangeListener((v, checked) -> prefs.edit().putBoolean("showLiveLabel", checked).apply());
 
+        theme.heading(form, "Recordings", 14);
+        LinearLayout recordings = theme.group(form);
+        int limit = DeepgramHistory.limit(prefs);
+        button(recordings, limit == 0 ? "Manage recordings · Saving off" : "Manage recordings · Keep last " + limit,
+                () -> DeepgramRecordings.show(activity, prefs, refresh));
         theme.heading(form, "Saved profiles", 14);
         Button add = button(form, "＋  Add profile", () -> {
             AlertDialog services = new AlertDialog.Builder(activity).setTitle("Choose a service")

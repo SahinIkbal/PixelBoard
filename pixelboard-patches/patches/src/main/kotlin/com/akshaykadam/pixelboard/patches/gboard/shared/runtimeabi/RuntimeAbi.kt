@@ -56,6 +56,7 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     KEYBOARD_RUNTIME_NEXT_SELECTION_CASE_FOR_KEY_EVENT("Lcom/akshaykadam/pixelboard/extension/keyboard/GboardKeyboardRuntime;->nextSelectionCaseForKeyEvent(ILjava/lang/Object;ILjava/lang/CharSequence;)Ljava/lang/String;"),
     KEYBOARD_RUNTIME_SHOULD_SHOW_KEY_POPUP("Lcom/akshaykadam/pixelboard/extension/keyboard/GboardKeyboardRuntime;->shouldShowKeyPopup(ZLjava/lang/Object;ZI)Z"),
     KEYBOARD_RUNTIME_IS_PRESS_POPUP_BLOCKED("Lcom/akshaykadam/pixelboard/extension/keyboard/GboardKeyboardRuntime;->isPressPopupBlocked(ZLjava/lang/Object;)Z"),
+    DEEPGRAM_BUBBLE_INSETS("Lcom/akshaykadam/pixelboard/extension/rambler/DeepgramGesture;->onBubbleInsets(Landroid/inputmethodservice/InputMethodService;Landroid/inputmethodservice/InputMethodService\$Insets;)Z"),
     DEEPGRAM_INPUT_START("Lcom/akshaykadam/pixelboard/extension/rambler/DeepgramGesture;->onInputStart(Landroid/inputmethodservice/InputMethodService;)V"),
     EXPRESSIVE_LOOK_RUNTIME_ON_KEYBOARD_VIEW("Lcom/akshaykadam/pixelboard/extension/keyboard/GboardExpressiveLookRuntime;->onKeyboardView(Landroid/view/View;)V"),
     EXPRESSIVE_LOOK_RUNTIME_ON_COMPANION_WIDGET("Lcom/akshaykadam/pixelboard/extension/keyboard/GboardExpressiveLookRuntime;->onCompanionWidget(Landroid/view/View;)V"),
