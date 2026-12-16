@@ -1,7 +1,9 @@
 package com.akshaykadam.pixelboard.extension.rambler;
 
 import android.content.Context;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Handler;
@@ -56,6 +58,47 @@ class DeepgramAudio {
     private volatile DeepgramStream stream;
     private java.util.function.Consumer<String> preview;
     private volatile float level;
+
+    // The route preference belongs to this AudioRecord only. A successful request
+    // is not proof that Android actually routed capture to the requested device.
+    private volatile AudioDeviceInfo preferredInput;
+    private volatile AudioDeviceInfo routedInput;
+    private volatile boolean recordingInput;
+    private volatile boolean routeRequestRejected;
+
+    void selectInput(AudioDeviceInfo device) { preferredInput = device; }
+    AudioDeviceInfo preferredInput() { return preferredInput; }
+    AudioDeviceInfo routedInput() { return routedInput; }
+    boolean recordingInput() { return recordingInput; }
+    boolean routeRequestRejected() { return routeRequestRejected; }
+
+    static AudioDeviceInfo[] availableInputs(Context context) {
+        AudioManager manager = context.getSystemService(AudioManager.class);
+        return manager == null ? new AudioDeviceInfo[0] : manager.getDevices(AudioManager.GET_DEVICES_INPUTS);
+    }
+
+    static String inputLabel(AudioDeviceInfo device) {
+        if (device == null) return "Not reported by Android";
+        return switch (device.getType()) {
+            case AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone microphone";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET ->
+                    device.getProductName() + " (Bluetooth)";
+            case AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY ->
+                    device.getProductName() + " (USB)";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET -> device.getProductName() + " (wired)";
+            default -> device.getProductName().toString();
+        };
+    }
+
+    private void requestInput(AudioRecord mic, AudioDeviceInfo input) {
+        try {
+            routeRequestRejected = !mic.setPreferredDevice(input);
+            if (routeRequestRejected) mic.setPreferredDevice(null);
+        } catch (RuntimeException ignored) {
+            routeRequestRejected = true;
+            try { mic.setPreferredDevice(null); } catch (RuntimeException ignoredAgain) { }
+        }
+    }
 
     float level() { return level; }
     void select(DeepgramProfile profile) { this.profile = profile; }
@@ -252,18 +295,33 @@ class DeepgramAudio {
                 Math.max(min, 8192));
         try {
             if (cancelled || finished) return new byte[0];
+            AudioDeviceInfo appliedInput = preferredInput;
+            if (appliedInput != null) requestInput(mic, appliedInput);
             mic.startRecording();
             if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                 throw new IllegalStateException();
             }
+            recordingInput = true;
+            long nextReadback = 0;
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             byte[] buffer = new byte[1600];
             int quiet = 0;
             boolean retried = false;
             DeepgramProfile previous = null;
             while (!finished && !cancelled && data.size() < LIMIT) {
+                AudioDeviceInfo requested = preferredInput;
+                if (requested != appliedInput) {
+                    appliedInput = requested;
+                    requestInput(mic, requested);
+                    nextReadback = 0;
+                }
                 int count = mic.read(buffer, 0, buffer.length);
                 if (count <= 0) throw new IllegalStateException();
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now >= nextReadback) {
+                    routedInput = mic.getRoutedDevice();
+                    nextReadback = now + 300;
+                }
                 data.write(buffer, 0, count);
                 int peak = 0;
                 for (int i = 1; i < count; i += 2) {
@@ -309,6 +367,8 @@ class DeepgramAudio {
             if (history != null) history.append(tail);
             return tail;
         } finally {
+            recordingInput = false;
+            routedInput = null;
             mic.release();
         }
     }

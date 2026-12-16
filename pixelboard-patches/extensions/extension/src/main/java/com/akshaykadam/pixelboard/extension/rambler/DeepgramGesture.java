@@ -1,6 +1,8 @@
 package com.akshaykadam.pixelboard.extension.rambler;
 
 import android.graphics.Color;
+import android.media.AudioDeviceInfo;
+import android.widget.PopupMenu;
 import android.content.res.Configuration;
 import android.widget.ScrollView;
 import android.graphics.drawable.RippleDrawable;
@@ -59,6 +61,30 @@ public final class DeepgramGesture implements InvocationHandler {
     private Button cancelButton;
     private DeepgramWave wave;
     private Button picker;
+    private Button micPicker;
+    private PopupMenu micMenu;
+    private final Runnable refreshMic = new Runnable() {
+        @Override public void run() {
+            if (audio == null || micPicker == null || micPicker.getVisibility() != View.VISIBLE) return;
+            AudioDeviceInfo requested = audio.preferredInput();
+            AudioDeviceInfo current = audio.routedInput();
+            String description = requested == null ? "Microphone: Automatic" :
+                    "Microphone preference: " + DeepgramAudio.inputLabel(requested);
+            if (audio.recordingInput()) {
+                description += ". Actual input: " + DeepgramAudio.inputLabel(current);
+                if (requested != null && (audio.routeRequestRejected()
+                        || current != null && requested.getId() != current.getId())) {
+                    description += ". Requested microphone is not in use";
+                }
+            }
+            String label = current == null ? "Mic" : current.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC
+                    ? "Phone mic" : "Ext. mic";
+            if (!label.contentEquals(micPicker.getText())) micPicker.setText(label);
+            if (!description.contentEquals(micPicker.getContentDescription() == null ? "" : micPicker.getContentDescription()))
+                micPicker.setContentDescription(description);
+            main.postDelayed(this, 400);
+        }
+    };
     private LinearLayout controls;
     private FrameLayout choices;
     private ScrollView transcript;
@@ -721,6 +747,55 @@ public final class DeepgramGesture implements InvocationHandler {
         });
     }
 
+    private void showMicrophoneChoices(View anchor) {
+        DeepgramAudio session = audio;
+        if (session == null || !anchor.isAttachedToWindow()) return;
+        toggleChoices(false);
+        dismissMicrophoneChoices();
+        AudioDeviceInfo[] inputs = DeepgramAudio.availableInputs(ime);
+        PopupMenu menu = new PopupMenu(ime, anchor);
+        micMenu = menu;
+        AudioDeviceInfo current = session.routedInput();
+        if (session.recordingInput()) {
+            menu.getMenu().add("In use: " + DeepgramAudio.inputLabel(current)).setEnabled(false);
+        }
+        AudioDeviceInfo preferred = session.preferredInput();
+        menu.getMenu().add(1, 1, 0, "Automatic (Android default)").setChecked(preferred == null);
+        for (int i = 0; i < inputs.length; i++) {
+            AudioDeviceInfo input = inputs[i];
+            String name = DeepgramAudio.inputLabel(input);
+            int count = 0, number = 0;
+            for (AudioDeviceInfo other : inputs) {
+                if (!name.equals(DeepgramAudio.inputLabel(other))) continue;
+                count++;
+                if (other == input) number = count;
+            }
+            if (count > 1) name += " · " + number;
+            menu.getMenu().add(1, i + 2, i + 1, name)
+                    .setChecked(preferred != null && preferred.getId() == input.getId());
+        }
+        if (preferred != null && java.util.Arrays.stream(inputs).noneMatch(d -> d.getId() == preferred.getId()))
+            menu.getMenu().add("Unavailable: " + DeepgramAudio.inputLabel(preferred)).setEnabled(false);
+        menu.getMenu().setGroupCheckable(1, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (audio != session || id < 1 || id > inputs.length + 1) return false;
+            session.selectInput(id == 1 ? null : inputs[id - 2]);
+            main.removeCallbacks(refreshMic);
+            refreshMic.run();
+            return true;
+        });
+        menu.setOnDismissListener(ignored -> { if (micMenu == menu) micMenu = null; });
+        try { menu.show(); }
+        catch (android.view.WindowManager.BadTokenException gone) { micMenu = null; }
+    }
+
+    private void dismissMicrophoneChoices() {
+        PopupMenu menu = micMenu;
+        micMenu = null;
+        if (menu != null) menu.dismiss();
+    }
+
     private void showRecordingControls(boolean floating) {
         palette();
         DeepgramProfile active = DeepgramProfile.active(ime);
@@ -745,6 +820,19 @@ public final class DeepgramGesture implements InvocationHandler {
         bars.leftMargin = dp(10);
         if (!showPicker) bars.rightMargin = dp(10);
         controls.addView(wave, bars);
+        micPicker = new Button(ime);
+        micPicker.setAllCaps(false);
+        micPicker.setText("Mic");
+        micPicker.setTextSize(12);
+        micPicker.setTextColor(ink);
+        micPicker.setBackgroundColor(Color.TRANSPARENT);
+        micPicker.setMinWidth(0);
+        micPicker.setMinimumWidth(0);
+        micPicker.setPadding(dp(5), 0, dp(5), 0);
+        controls.addView(micPicker, new LinearLayout.LayoutParams(-2, dp(48)));
+        micPicker.setOnClickListener(this::showMicrophoneChoices);
+        main.removeCallbacks(refreshMic);
+        refreshMic.run();
         installGestures(wave);
         installGestures(controls);
         picker = new Button(ime);
@@ -838,6 +926,9 @@ public final class DeepgramGesture implements InvocationHandler {
         if (doneButton.getVisibility() != View.VISIBLE) return;
         if (bubble != null) bubble.finishing();
         doneButton.setVisibility(View.GONE);
+        dismissMicrophoneChoices();
+        main.removeCallbacks(refreshMic);
+        if (micPicker != null) micPicker.setVisibility(View.GONE);
         toggleChoices(false);
         picker.setVisibility(View.GONE);
         wave.setVisibility(View.GONE);
@@ -861,6 +952,9 @@ public final class DeepgramGesture implements InvocationHandler {
     }
 
     private void clearSession() {
+        dismissMicrophoneChoices();
+        main.removeCallbacks(refreshMic);
+        micPicker = null;
         main.removeCallbacks(idleStart);
         main.removeCallbacks(hold);
         main.removeCallbacks(monitor);
